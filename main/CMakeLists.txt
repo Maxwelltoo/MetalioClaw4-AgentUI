@@ -247,6 +247,13 @@ if(CONFIG_IDF_TARGET_ESP32)
 endif()
 
 option(METALIO_M2 "USB-paired WiFi developer service, no vendor provisioning" ON)
+option(METALIO_COMPACT "Compact bold fonts and Lua-only runtime in developer builds" ON)
+if(METALIO_COMPACT AND METALIO_M2)
+    list(REMOVE_ITEM SOURCES "display/agent_ui/apps/external_apps/external_app_runtime.cc"
+                             "display/agent_ui/apps/external_apps/external_app_symbols.cc")
+    list(APPEND SOURCES "display/agent_ui/apps/external_apps/external_app_disabled.cc")
+endif()
+
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} "${PROJECT_DIR}/terminal/m1-demo/main.lua"
                     PRIV_INCLUDE_DIRS "${PROJECT_DIR}/terminal/m1-bindings"
