@@ -1,0 +1,58 @@
+import {chromium} from 'playwright';
+import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
+import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+const app=readFileSync('../m1-demo/main.lua'), host=readFileSync('host.lua','utf8');
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+const types={html:'text/html; charset=utf-8',js:'text/javascript',wasm:'application/wasm',data:'application/octet-stream'};
+const server=createServer((req,res)=>{
+  const ext=/^\/esp_claw_sim\.(html|js|wasm|data)$/.exec(req.url)?.[1];
+  if(!ext){res.writeHead(404).end();return;}
+  res.writeHead(200,{'Content-Type':types[ext]});res.end(readFileSync('build'+req.url));
+});
+server.listen(0,'127.0.0.1');await once(server,'listening');
+mkdirSync('results',{recursive:true});
+let browser,page;
+try {
+ browser=await chromium.launch(); page=await browser.newPage({viewport:{width:1300,height:960}});
+ const errors=[];page.on('pageerror',e=>errors.push(e.message.slice(0,200)));
+ await page.goto(`http://127.0.0.1:${server.address().port}/esp_claw_sim.html`);
+ await page.waitForFunction(()=>!!window.espClawSim);
+ for(const id of ['widthInput','heightInput'])await page.fill('#'+id,'720');
+ await page.click('#applyResolutionButton');
+ const canvas=page.locator('#canvas');
+ const mounted=await page.evaluate(({bytes,host})=>{
+   Module.FS.mkdirTree('/system/fonts');
+   Module.FS.symlink('/fonts/fusion-pixel-12px.ttf','/system/fonts/fusion-pixel-12px.ttf');
+   espClawSim.mountBytes('/m1/main.lua',bytes);espClawSim.mountText('/m1/host.lua',host);
+   return Array.from(Module.FS.readFile('/m1/main.lua'));
+ },{bytes:Array.from(app),host});assert.equal(sha(Buffer.from(mounted)),sha(app));
+ const wait=async text=>page.waitForFunction(t=>document.querySelector('#log').value.includes(t),text,{timeout:8000});
+ async function click(x,y){const b=await canvas.boundingBox();await page.mouse.click(b.x+x*b.width/720,b.y+y*b.height/720,{delay:100});}
+ const frames={};
+ async function capture(name){
+   await page.waitForTimeout(160);
+   const data=await canvas.evaluate(c=>{if(c.width!==720||c.height!==720)throw Error('resolution');return c.toDataURL().split(',')[1]});
+   const png=Buffer.from(data,'base64');writeFileSync(`results/${name}.png`,png);frames[name]=sha(png);
+   return canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(60,268,600,56).data).join(','));
+ }
+ const runs=[];
+ for(let i=0;i<2;i++){
+   await page.evaluate(()=>{window.rc=undefined;espClawSim.runPath('/m1/host.lua',true).then(n=>window.rc=n)});
+   await wait('M1_READY');
+   const first=await capture(`initial${i}`);
+   if(i===0){
+     await click(240,518);await wait('37%');const second=await capture('reply37');assert.ok(first!==second,'metric unchanged');
+     await click(240,518);await wait('54%');const third=await capture('reply54');assert.ok(second!==third,'metric unchanged');
+   }
+   await click(552,518);await wait('M1_EXIT');await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+   const log=(await page.inputValue('#log')).split('\n').filter(l=>/M1_READY|M1_REPLY|M1_EXIT|exit code/.test(l));
+   assert.equal(log.filter(l=>l.includes('M1_REPLY')).length,i===0?2:0);runs.push(log);
+ }
+ assert.equal(frames.initial0,frames.initial1,'second launch differs from first');
+ assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),frames,runs};
+ writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
+} catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}
+finally{await browser?.close();server.close();}

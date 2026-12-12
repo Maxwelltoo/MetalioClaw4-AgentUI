@@ -1,0 +1,11 @@
+/home/
+/tmp/
+/emsdk-*/
+/lua-*/
+/lua.tgz
+/node_modules/
+/browsers/
+/upstream/
+/lvgl/
+/build/
+/results/
