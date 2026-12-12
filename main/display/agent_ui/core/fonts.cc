@@ -44,7 +44,13 @@ const lv_font_t* Small() {
 const lv_font_t* LargeBold() {
     static lv_font_t font = [] {
         lv_font_t value = font_agent_large_bold_56;
+#ifdef METALIO_COMPACT
+        static lv_font_t emoji = font_agent_emoji_56;
+        emoji.fallback = MediumBold();
+        value.fallback = &emoji;
+#else
         value.fallback = &font_agent_emoji_56;
+#endif
         return value;
     }();
     return &font;

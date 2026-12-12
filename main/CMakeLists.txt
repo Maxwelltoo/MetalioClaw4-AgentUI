@@ -252,6 +252,9 @@ if(METALIO_COMPACT AND METALIO_M2)
     list(REMOVE_ITEM SOURCES "display/agent_ui/apps/external_apps/external_app_runtime.cc"
                              "display/agent_ui/apps/external_apps/external_app_symbols.cc")
     list(APPEND SOURCES "display/agent_ui/apps/external_apps/external_app_disabled.cc")
+    foreach(face large_bold_56 medium_bold_28 small_bold_18)
+        list(REMOVE_ITEM SOURCES "display/font/font_agent_${face}.c")
+    endforeach()
 endif()
 
 idf_component_register(SRCS ${SOURCES}
@@ -262,6 +265,21 @@ idf_component_register(SRCS ${SOURCES}
                     )
 
 option(METALIO_M1_OFFLINE "M1 bench mode: skip SD and provisioning, run UI smoke test" ON)
+if(METALIO_COMPACT AND METALIO_M2)
+    idf_build_get_property(m3_python PYTHON)
+    set(m3_tool "${PROJECT_DIR}/scripts/m3_subset.py")
+    file(GLOB_RECURSE m3_ui CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/display/agent_ui/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/display/agent_ui/*.h")
+    foreach(face large_bold_56 medium_bold_28 small_bold_18)
+        set(src "${CMAKE_CURRENT_SOURCE_DIR}/display/font/font_agent_${face}.c")
+        set(dst "${CMAKE_CURRENT_BINARY_DIR}/subset_${face}.c")
+        # Use the same UI corpus for all three weights regardless of checkout path.
+        set(corpus ${m3_ui})
+        add_custom_command(OUTPUT "${dst}" COMMAND "${m3_python}" "${m3_tool}" "${src}" "${dst}" ${corpus}
+                           DEPENDS "${m3_tool}" "${src}" ${corpus} VERBATIM)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dst}")
+    endforeach()
+    set_property(SOURCE display/agent_ui/core/fonts.cc "${PROJECT_DIR}/terminal/m1-bindings/terminal_bindings.c" APPEND PROPERTY COMPILE_DEFINITIONS METALIO_COMPACT=1)
+endif()
 if(METALIO_M2)
     target_sources(${COMPONENT_LIB} PRIVATE display/agent_ui/apps/terminal/m2_server.cc display/agent_ui/apps/terminal/m2_wifi.cc)
     set_property(SOURCE main.cc application.cc boards/metalio-claw-4/metalio-claw-4.cc
