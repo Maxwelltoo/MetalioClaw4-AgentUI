@@ -24,6 +24,7 @@ dependencies:
   # required. Keep the UI on the tested LVGL 9.3 API while replacing the old
   # esp_lvgl_port integration below.
   lvgl/lvgl: ~9.3.0
+  espressif/lua: "==5.5.1"
   # Legacy display classes for non-Metalio boards still compile against this
   # port. Metalio Claw 4 runtime uses esp_lvgl_adapter exclusively.
   esp_lvgl_port: ^2.8.0
