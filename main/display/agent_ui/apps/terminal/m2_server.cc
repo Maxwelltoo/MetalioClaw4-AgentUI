@@ -1,0 +1,151 @@
+#include "m2_server.h"
+#include "m2_view.h"
+#include "m2_wifi.h"
+#include "ui_dispatcher.h"
+#include "esp_heap_caps.h"
+#include "esp_random.h"
+#include "esp_log.h"
+#include "nvs.h"
+#include "psa/crypto.h"
+#include "lwip/sockets.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include <atomic>
+#include <cstring>
+#include <cstdlib>
+#include <cstdio>
+
+namespace agent_ui {
+namespace {
+constexpr size_t limit = 12288, chunk = 16384;
+constexpr int port = 8792;
+std::atomic<bool> invalid{false};
+SemaphoreHandle_t finished;
+M2Result result{};
+uint8_t *plain, *wire;
+uint32_t boot_id;
+char op[12];
+int x,y;
+size_t length;
+void Done() { xSemaphoreGive(finished); }
+void Dispatch() { M2Run(op, reinterpret_cast<char*>(plain+5), length, x, y, &result, Done); }
+
+bool Save(const void* data,size_t n) {
+    nvs_handle_t store;
+    if (nvs_open("m2_app",NVS_READWRITE,&store)!=ESP_OK) return false;
+    esp_err_t err=n ? nvs_set_blob(store,"active",data,n) : nvs_erase_key(store,"active");
+    if (!n && err==ESP_ERR_NVS_NOT_FOUND) err=ESP_OK;
+    if (err==ESP_OK) err=nvs_commit(store);
+    nvs_close(store);
+    return err==ESP_OK;
+}
+void Invalidate() { if (invalid.exchange(false) && !Save(nullptr,0)) invalid=true; }
+bool Transfer(int fd, void *buf, size_t len, bool sending) {
+    auto *p=static_cast<uint8_t*>(buf);
+    while (len) {
+        int n=sending ? send(fd,p,len,0) : recv(fd,p,len,0);
+        if (n<=0) return false;
+        p+=n; len-=n;
+    }
+    return true;
+}
+// Each connection gets one device-generated challenge. Counter 0 is for the
+// request; 1..N are ordered response records. Record type is authenticated.
+struct Session {
+    mbedtls_svc_key_id_t key{};
+    uint8_t nonce[12]{};
+    ~Session() { psa_destroy_key(key); }
+    bool Open(int fd) {
+        uint8_t secret[32];
+        if (!terminal::CopyM2SessionKey(secret)) return false;
+        psa_key_attributes_t a=PSA_KEY_ATTRIBUTES_INIT;
+        psa_set_key_type(&a,PSA_KEY_TYPE_AES);
+        psa_set_key_bits(&a,256);
+        psa_set_key_usage_flags(&a,PSA_KEY_USAGE_ENCRYPT|PSA_KEY_USAGE_DECRYPT);
+        psa_set_key_algorithm(&a,PSA_ALG_GCM);
+        auto rc=psa_import_key(&a,secret,sizeof(secret),&key);
+        psa_reset_key_attributes(&a);
+        for (volatile uint8_t* p=secret;p<secret+sizeof(secret);++p) *p=0;
+        esp_fill_random(nonce,11);
+        return rc==PSA_SUCCESS && Transfer(fd,nonce,11,true);
+    }
+    bool Send(int fd, const void *data,size_t n) {
+        if (n>chunk || ++nonce[11]==0) return false;
+        size_t used=0;
+        if (psa_aead_encrypt(key,PSA_ALG_GCM,nonce,12,nullptr,0,static_cast<const uint8_t*>(data),n,wire+4,chunk+16,&used)!=PSA_SUCCESS) return false;
+        uint32_t size=htonl(used); memcpy(wire,&size,4);
+        return Transfer(fd,wire,used+4,true);
+    }
+};
+void Serve(int fd) {
+    Session s;
+    uint32_t size;
+    if (!s.Open(fd) || !Transfer(fd,&size,4,false)) return;
+    size=ntohl(size);
+    if (size<21 || size>limit+21 || !Transfer(fd,wire,size,false)) return;
+    size_t n=0;
+    if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,limit+5,&n)!=PSA_SUCCESS || n<5) return;
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset"};
+    if (plain[0]>=7) return;
+    strcpy(op,names[plain[0]]); x=plain[1]*256+plain[2]; y=plain[3]*256+plain[4]; length=n-5;
+    if ((plain[0]==3) != (length>0) || memchr(plain+5,0,length)) return;
+    Invalidate();
+    result={};
+    if (!UiDispatcher::Post(Dispatch)) return;
+    // Never reuse buffers until the LVGL owner has finished with them.
+    xSemaphoreTake(finished,portMAX_DELAY);
+    if (result.ok && (plain[0]==3 || plain[0]==6)) {
+        if (invalid.load() || !Save(plain+5,length)) {
+            result.ok=false; strcpy(result.detail,"not persisted");
+        }
+    }
+    Invalidate();
+    char meta[256];
+    snprintf(meta,sizeof(meta),"%d %u %u %u %u %u %u %s",result.ok, (unsigned)result.size,(unsigned)boot_id,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),result.detail);
+    if (s.Send(fd,meta,strlen(meta))) {
+        for(size_t off=0;off<result.size;off+=chunk) {
+            if (!s.Send(fd,result.rgb+off,result.size-off>chunk ? chunk : result.size-off)) break;
+        }
+    }
+    free(result.rgb); result.rgb=nullptr;
+}
+void Server(void*) {
+    plain=static_cast<uint8_t*>(heap_caps_malloc(limit+5,MALLOC_CAP_SPIRAM));
+    wire=static_cast<uint8_t*>(heap_caps_malloc(chunk+20,MALLOC_CAP_SPIRAM));
+    finished=xSemaphoreCreateBinary();
+    boot_id=esp_random();
+    if (!plain || !wire || !finished || psa_crypto_init()!=PSA_SUCCESS) { ESP_LOGE("M2","init failed"); vTaskDelete(nullptr); return; }
+    nvs_handle_t store;
+    if (nvs_open("m2_app",NVS_READONLY,&store)==ESP_OK) {
+        length=limit;
+        bool loaded=nvs_get_blob(store,"active",plain,&length)==ESP_OK;
+        nvs_close(store);
+        if (loaded && UiDispatcher::Post([](){M2SetInitial(reinterpret_cast<char*>(plain),length); Done();})) xSemaphoreTake(finished,portMAX_DELAY);
+    }
+    terminal::StartM2Wifi();
+    sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(port);addr.sin_addr.s_addr=htonl(INADDR_ANY);
+    int sock=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+    if (sock<0 || bind(sock,reinterpret_cast<sockaddr*>(&addr),sizeof(addr)) || listen(sock,2)) {
+        ESP_LOGE("M2","listen failed");if(sock>=0)close(sock);vTaskDelete(nullptr);return;
+    }
+    ESP_LOGI("M2","M2_LISTEN");
+    while(true) {
+        Invalidate();
+        fd_set fds; FD_ZERO(&fds);FD_SET(sock,&fds);timeval tv{1,0};
+        if(select(sock+1,&fds,nullptr,nullptr,&tv)<=0) continue;
+        int fd=accept(sock,nullptr,nullptr);if(fd<0) continue;
+        timeval timeout{5,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+        Serve(fd);close(fd);
+    }
+}
+}
+void M2InvalidateSaved() { invalid=true; }
+void StartM2Server() {
+    if(xTaskCreate(Server,"m2_link",10240,nullptr,4,nullptr)!=pdPASS) ESP_LOGE("M2","no stack");
+}
+}

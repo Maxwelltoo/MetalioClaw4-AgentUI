@@ -246,6 +246,7 @@ if(CONFIG_IDF_TARGET_ESP32)
                              )
 endif()
 
+option(METALIO_M2 "USB-paired WiFi developer service, no vendor provisioning" ON)
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} "${PROJECT_DIR}/terminal/m1-demo/main.lua"
                     PRIV_INCLUDE_DIRS "${PROJECT_DIR}/terminal/m1-bindings"
@@ -254,7 +255,12 @@ idf_component_register(SRCS ${SOURCES}
                     )
 
 option(METALIO_M1_OFFLINE "M1 bench mode: skip SD and provisioning, run UI smoke test" ON)
-if(METALIO_M1_OFFLINE)
+if(METALIO_M2)
+    target_sources(${COMPONENT_LIB} PRIVATE display/agent_ui/apps/terminal/m2_server.cc display/agent_ui/apps/terminal/m2_wifi.cc)
+    set_property(SOURCE main.cc application.cc boards/metalio-claw-4/metalio-claw-4.cc
+        display/agent_ui/agent_ui_runtime.cc display/agent_ui/apps/terminal/terminal_view.cc
+        APPEND PROPERTY COMPILE_DEFINITIONS METALIO_M2=1)
+elseif(METALIO_M1_OFFLINE)
     set_property(SOURCE application.cc boards/metalio-claw-4/metalio-claw-4.cc
         display/agent_ui/agent_ui_runtime.cc display/agent_ui/apps/terminal/terminal_view.cc
         APPEND PROPERTY COMPILE_DEFINITIONS METALIO_M1_OFFLINE=1)
