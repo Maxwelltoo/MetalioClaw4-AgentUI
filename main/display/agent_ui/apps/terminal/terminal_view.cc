@@ -1,4 +1,5 @@
 #include "terminal_view.h"
+#include "m2_view.h"
 #include "esp_heap_caps.h"
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,185 @@ constexpr char tag[] = "M1Terminal";
 lv_obj_t* owner = nullptr;
 lv_timer_t* monitor = nullptr;
 
+struct Script {
+    char* data = nullptr;  // nullptr selects the immutable M1 script
+    size_t len = 0;
+    bool Copy(const char* bytes, size_t n) {
+        if (!bytes || !n || n > 65536) return false;
+        auto* p = static_cast<char*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!p) return false;
+        memcpy(p, bytes, n);
+        Clear();
+        data = p;
+        len = n;
+        return true;
+    }
+    void Clear() { free(data); data = nullptr; len = 0; }
+};
+Script active;
+Script candidate;
+enum class Phase { Idle, Opening, Switching, Frame, Click, Closing };
+struct Operation {
+    Phase phase = Phase::Idle;
+    lv_timer_t* timer = nullptr;
+    lv_display_t* display = nullptr;
+    lv_obj_t* target = nullptr;
+    M2Result* result = nullptr;
+    void (*done)() = nullptr;
+    uint32_t started = 0;
+    bool flushed = false;
+    bool ready = false;
+    bool replacing = false;
+    bool callback_failed = false;
+};
+Operation pending;
+
+bool Start(const Script& script) {
+    if (!owner) return false;
+    const char* src = script.data ? script.data : reinterpret_cast<const char*>(script_start);
+    size_t size = script.data ? script.len : static_cast<size_t>(script_end - script_start);
+    return terminal_bindings_start(owner, src, size, nullptr, 0) && terminal_bindings_alive();
+}
+
+bool Restore() {
+    terminal_bindings_stop();
+    if (Start(active)) return true;
+    if (!active.data) return false;
+    active.Clear();
+#ifdef METALIO_M2
+    M2InvalidateSaved();
+#endif
+    terminal_bindings_stop();
+    return Start(active);
+}
+
+bool Visible() {
+    return owner && Navigation::Get().current() == ScreenId::Terminal &&
+           lv_screen_active() == owner && !lv_display_get_screen_prev(lv_obj_get_display(owner));
+}
+
+const char* Status() {
+    if (!owner || Navigation::Get().current() != ScreenId::Terminal) {
+        return Navigation::Get().current() == ScreenId::Home ? "HOME" : "OTHER";
+    }
+    auto* page = lv_obj_get_child(owner, 0);
+    if (!page || !terminal_bindings_alive()) return "STOPPED";
+    for (uint32_t i = 0; i < lv_obj_get_child_count(page); ++i) {
+        auto* obj = lv_obj_get_child(page, i);
+        if (lv_obj_check_type(obj, &lv_label_class)) {
+            const char* text = lv_label_get_text(obj);
+            if (text && strstr(text, "CPU")) return text;
+        }
+    }
+    return "TERMINAL";
+}
+
+void OnFrame(lv_event_t* e) {
+    if (pending.phase != Phase::Frame || owner != pending.target || !Visible()) return;
+    // REFR_READY is sent even for an empty refresh. Require a real flush first.
+    if (lv_event_get_code(e) == LV_EVENT_FLUSH_FINISH) pending.flushed = true;
+    if (lv_event_get_code(e) == LV_EVENT_REFR_READY && pending.flushed) pending.ready = true;
+}
+
+void Finish(bool ok, const char* detail) {
+    if (pending.display) lv_display_remove_event_cb_with_user_data(pending.display, OnFrame, &pending);
+    if (pending.timer) lv_timer_delete(pending.timer);
+    auto* result = pending.result;
+    const auto done = pending.done;
+    result->ok = ok;
+    snprintf(result->detail, sizeof(result->detail), "%s", detail);
+    pending = {};
+    candidate.Clear();
+    done();
+}
+
+void AbortFrame() {
+    if (pending.replacing && owner && pending.target == owner) Restore();
+    Finish(false, "candidate not presented");
+}
+
+void Poll(lv_timer_t*) {
+    const uint32_t age = lv_tick_elaps(pending.started);
+    if (pending.callback_failed) return Finish(false, "callback failed; fallback");
+    if (age >= 3000) {
+        if (pending.phase == Phase::Frame) return AbortFrame();
+        return Finish(false, "UI timeout");
+    }
+    switch (pending.phase) {
+        case Phase::Opening:
+        case Phase::Switching:
+            if (!owner || pending.target != owner) return Finish(false, "view closed");
+            if (!Visible()) return;
+            pending.replacing = pending.phase == Phase::Switching;
+            if (pending.replacing) {
+                terminal_bindings_stop();
+                if (!Start(candidate)) {
+                    bool restored = Restore();
+                    return Finish(false, restored ? "candidate failed; restored" : "restore failed");
+                }
+            }
+            pending.phase = Phase::Frame;
+            pending.display = lv_obj_get_display(owner);
+            lv_display_add_event_cb(pending.display, OnFrame, LV_EVENT_FLUSH_FINISH, &pending);
+            lv_display_add_event_cb(pending.display, OnFrame, LV_EVENT_REFR_READY, &pending);
+            lv_obj_invalidate(owner);
+            return;
+        case Phase::Frame:
+            if (!Visible() || pending.target != owner || !terminal_bindings_alive()) return AbortFrame();
+            if (!pending.ready) return;
+            if (pending.replacing) {
+                active.Clear();
+                active = candidate;
+                candidate = {};
+            }
+            return Finish(true, Status());
+        case Phase::Click:
+            if (age < 400) return;
+            if (owner && !terminal_bindings_alive()) return; // allow CheckExit to restore or navigate
+            if (lv_display_get_screen_prev(lv_display_get_default())) return;
+            return Finish(true, Status());
+        case Phase::Closing:
+            if (owner || lv_display_get_screen_prev(lv_display_get_default())) return;
+            return Finish(true, Status());
+        default: return;
+    }
+}
+
+void Snapshot() {
+    if (!Visible()) return Finish(false, "open terminal first");
+    lv_obj_update_layout(owner);
+    constexpr size_t bytes = 720 * 720 * 2;
+    constexpr auto format = LV_COLOR_FORMAT_RGB565;
+    auto* pixels = static_cast<uint8_t*>(heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!pixels) return Finish(false, "no PSRAM for snapshot");
+    lv_draw_buf_t buf{};
+    if (lv_draw_buf_init(&buf, 720, 720, format, 1440, pixels, bytes) != LV_RESULT_OK ||
+        lv_snapshot_take_to_draw_buf(owner, format, &buf) != LV_RESULT_OK ||
+        buf.header.w != 720 || buf.header.h != 720 || buf.header.stride != 1440) {
+        free(pixels);
+        return Finish(false, "snapshot failed");
+    }
+    pending.result->rgb = pixels;
+    pending.result->size = bytes;
+    Finish(true, "RGB565LE");
+}
+
+bool Click(int x, int y) {
+    if (!Visible() || !terminal_bindings_alive() || x < 0 || y < 0 || x >= 720 || y >= 720) return false;
+    lv_obj_update_layout(owner);
+    lv_point_t pt{x, y};
+    auto* page = lv_obj_get_child(owner, 0);
+    if (!page) return false;
+    for (int i = static_cast<int>(lv_obj_get_child_count(page)) - 1; i >= 0; --i) {
+        auto* obj = lv_obj_get_child(page, i);
+        if (lv_obj_check_type(obj, &lv_button_class) && !lv_obj_has_state(obj, LV_STATE_DISABLED) &&
+            !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(obj, &pt)) {
+            return lv_obj_send_event(obj, LV_EVENT_CLICKED, nullptr) == LV_RESULT_OK;
+        }
+    }
+    return false;
+}
+
 void Release() {
     if (monitor) lv_timer_delete(monitor);
     monitor = nullptr;
@@ -28,6 +208,18 @@ void Release() {
 void CheckExit(lv_timer_t*) {
     if (terminal_bindings_alive()) return;
     const bool current = Navigation::Get().current() == ScreenId::Terminal;
+    if (pending.phase == Phase::Frame && pending.replacing && pending.target == owner) return;
+    if (*terminal_bindings_error()) {
+        ESP_LOGE(tag, "Lua callback failed");
+        if (pending.phase != Phase::Idle) pending.callback_failed = true;
+        if (active.data) {
+            active.Clear();
+#ifdef METALIO_M2
+            M2InvalidateSaved();
+#endif
+            if (current && Restore()) return;
+        }
+    }
     Release();
     ESP_LOGI(tag, "M1_EXIT stack_free=%u", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
     if (current) Navigation::Get().Back();
@@ -37,6 +229,53 @@ void OnDelete(lv_event_t* event) {
     if (lv_event_get_target(event) == owner) Release();
 }
 }  // namespace
+
+void M2SetInitial(const char* body, size_t len) {
+    if (owner || pending.phase != Phase::Idle) return;
+    active.Clear();
+    if (body && len) active.Copy(body, len);
+}
+
+void M2Run(const char* op, const char* body, size_t len, int x, int y,
+           M2Result* result, void (*done)()) {
+    *result = {};
+    if (pending.result) {
+        snprintf(result->detail, sizeof(result->detail), "busy");
+        return done();
+    }
+    pending.result = result;
+    pending.done = done;
+    if (!op) return Finish(false, "missing operation");
+    if (!strcmp(op, "status")) return Finish(true, Status());
+    if (!strcmp(op, "snapshot")) return Snapshot();
+    auto& nav = Navigation::Get();
+    const bool closing = !strcmp(op, "close");
+    const bool clicking = !strcmp(op, "click");
+    const bool deploy = !strcmp(op, "deploy");
+    const bool reset = !strcmp(op, "reset");
+    if (!closing && !clicking && !deploy && !reset && strcmp(op, "open"))
+        return Finish(false, "unknown operation");
+    if (nav.current() != ScreenId::Terminal && nav.current() != ScreenId::Home)
+        return Finish(false, "return home first");
+    if (deploy && !candidate.Copy(body, len)) return Finish(false, "invalid script or no PSRAM");
+    pending.started = lv_tick_get();
+    pending.timer = lv_timer_create(Poll, 20, nullptr);
+    if (!pending.timer) return Finish(false, "timer allocation failed");
+    if (closing) {
+        pending.phase = Phase::Closing;
+        if (nav.current() == ScreenId::Terminal) nav.Back();
+        return;
+    }
+    if (clicking) {
+        pending.phase = Phase::Click;
+        if (!Click(x, y)) return Finish(false, "no button at position");
+        return;
+    }
+    pending.phase = (deploy || reset) ? Phase::Switching : Phase::Opening;
+    if (nav.current() == ScreenId::Home) nav.Open(ScreenId::Terminal);
+    pending.target = owner;
+    if (!owner) return Finish(false, "cannot open terminal");
+}
 
 lv_obj_t* CreateTerminalView() {
     // Navigation may rebuild a view before the outgoing animation deletes it.
@@ -55,8 +294,7 @@ lv_obj_t* CreateTerminalView() {
         return nullptr;
     }
     monitor = lv_timer_create(CheckExit, 50, nullptr);
-    if (!monitor || !terminal_bindings_start(root, reinterpret_cast<const char*>(script_start),
-                                             script_end - script_start, nullptr, 0)) {
+    if (!monitor || !Restore()) {
         ESP_LOGE(tag, "M1 startup failed");
         Release();
         lv_obj_delete(root);
