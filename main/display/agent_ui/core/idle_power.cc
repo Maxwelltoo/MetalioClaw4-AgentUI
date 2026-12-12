@@ -112,6 +112,20 @@ int IdlePower::NormalizeStandbyMinutes(int minutes) {
     return kDefaultStandbyMinutes;
 }
 
+// Reads the board's thread-safe battery cache. This must stay a cache read:
+// issuing charger/gauge I2C transfers from the LVGL timer would stall the UI.
+ExternalPowerState IdlePower::ReadExternalPowerState() const {
+    auto& board = Board::GetInstance();
+    if (!board.SupportsCachedBatterySnapshot()) {
+        return ExternalPowerState::kUnknown;
+    }
+    BatterySnapshot snapshot{};
+    const bool available = board.GetBatterySnapshot(snapshot);
+    return ClassifyExternalPower(available, snapshot.fresh,
+                                 snapshot.external_power_valid,
+                                 snapshot.external_power);
+}
+
 void IdlePower::TimerCallback(lv_timer_t* timer) {
     auto* self = static_cast<IdlePower*>(lv_timer_get_user_data(timer));
     if (self != nullptr) self->Tick();
@@ -197,7 +211,35 @@ void IdlePower::Tick() {
     const uint32_t expression_sleep_ms =
         standby_timeout_ms > 1000U ? standby_timeout_ms - 1000U
                                    : standby_timeout_ms;
-    if (standby_timeout_ms > 0 && idle_ms >= standby_timeout_ms) {
+    if (standby_timeout_ms == 0) return;
+
+    // The automatic path is only taken when a current measurement positively
+    // reports that the device runs on battery alone. A connected supply, a
+    // stale snapshot or an invalid VBUS read all keep it awake: the device is a
+    // development target, so silence must never mean "power off the display".
+    const bool standby_timeout_expired = idle_ms >= standby_timeout_ms;
+    ExternalPowerState external_power = ExternalPowerState::kUnknown;
+    if (idle_ms >= expression_sleep_ms) {
+        external_power = ReadExternalPowerState();
+        if (ShouldHoldAwakeForExternalPower(external_power)) {
+            // Holding restarts the full timeout, so unplugging does not put the
+            // device to sleep on the very next tick, and keeps the sleep
+            // expression from starting while USB is attached.
+            last_activity_tick_ = now;
+            expression_sleep_triggered_ = false;
+            if (!external_power_hold_logged_) {
+                external_power_hold_logged_ = true;
+                ESP_LOGI(kTag, "Idle standby held, external power %s",
+                         external_power == ExternalPowerState::kPresent
+                             ? "present"
+                             : "unknown");
+            }
+            return;
+        }
+        external_power_hold_logged_ = false;
+    }
+
+    if (ShouldEnterAutomaticStandby(standby_timeout_expired, external_power)) {
         standby_active_ = true;
         ESP_LOGI(kTag, "Entering standby after %d idle minutes", minutes);
         StandbyView::Show();

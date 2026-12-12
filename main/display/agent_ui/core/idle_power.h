@@ -5,6 +5,7 @@
 #include <functional>
 
 #include "lvgl.h"
+#include "idle_standby_policy.h"
 #include "micro_display_policy.h"
 
 class Board;
@@ -43,6 +44,8 @@ private:
     static void TimerCallback(lv_timer_t* timer);
     void Tick();
     void UpdateMicroBacklight();
+    // Cached, non-blocking read; never issues I2C from the LVGL thread.
+    ExternalPowerState ReadExternalPowerState() const;
     MicroDisplayPolicy micro_display_;
     HomeCallbacks home_callbacks_;
     int micro_brightness_ = -1;
@@ -53,6 +56,9 @@ private:
     int standby_minutes_ = -1;
     bool standby_active_ = false;
     bool expression_sleep_triggered_ = false;
+    // Throttles the "standby held by external power" log to one line per
+    // hold episode instead of one per timer tick.
+    bool external_power_hold_logged_ = false;
 };
 
 }  // namespace agent_ui
