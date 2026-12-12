@@ -2,6 +2,8 @@
 # to its vertical slice under apps/<app>/.
 set(AGENT_UI_SOURCES
     "display/agent_ui/agent_ui_runtime.cc"
+    "display/agent_ui/apps/terminal/terminal_view.cc"
+    "${PROJECT_DIR}/terminal/m1-bindings/terminal_bindings.c"
     "display/agent_ui/core/app_shell.cc"
     "display/agent_ui/core/app_mcp_tools.cc"
     "display/agent_ui/core/fonts.cc"

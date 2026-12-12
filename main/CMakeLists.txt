@@ -247,10 +247,18 @@ if(CONFIG_IDF_TARGET_ESP32)
 endif()
 
 idf_component_register(SRCS ${SOURCES}
-                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
+                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} "${PROJECT_DIR}/terminal/m1-demo/main.lua"
+                    PRIV_INCLUDE_DIRS "${PROJECT_DIR}/terminal/m1-bindings"
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     WHOLE_ARCHIVE
                     )
+
+option(METALIO_M1_OFFLINE "M1 bench mode: skip SD and provisioning, run UI smoke test" ON)
+if(METALIO_M1_OFFLINE)
+    set_property(SOURCE application.cc boards/metalio-claw-4/metalio-claw-4.cc
+        display/agent_ui/agent_ui_runtime.cc display/agent_ui/apps/terminal/terminal_view.cc
+        APPEND PROPERTY COMPILE_DEFINITIONS METALIO_M1_OFFLINE=1)
+endif()
 
 # Managed dependencies are regenerated on a clean checkout. Validate and
 # replay our owner-task hook and cache-sync optimization at configure time.

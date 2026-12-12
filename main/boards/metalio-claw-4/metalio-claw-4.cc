@@ -934,7 +934,9 @@ public:
         }
         // SD 卡的 LDO（chan 4）在 InitializeSDWIFIPower() 里已经打开，这里
         // 直接挂载，进入 Files App 时可立即读取，不需要再次 mount。
+#if !defined(METALIO_M1_OFFLINE) && !defined(METALIO_M2)
         InitializeSdCard();
+#endif
         // InitializeNoLCD();
         /* 顺序：LCD 上电稳定后再初始化 GT911，最后构造 LVGL 显示（触摸已就绪） */
         ResetLcdBeforeInit();

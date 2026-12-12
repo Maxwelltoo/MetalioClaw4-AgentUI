@@ -1,4 +1,5 @@
 #include "agent_ui_runtime.h"
+#include "agent_ui/apps/terminal/terminal_view.h"
 
 #include <algorithm>
 #include <array>
@@ -81,6 +82,7 @@ void Runtime::Initialize() {
 
     Theme::Get().Initialize();
     Navigation::Get().Register(ScreenId::Home, CreateHomeView);
+    Navigation::Get().Register(ScreenId::Terminal, CreateTerminalView);
     Navigation::Get().Register(ScreenId::Codex, CodexView::Create);
     Navigation::Get().Register(ScreenId::Camera, CreateCameraView);
     Navigation::Get().Register(ScreenId::Phone, PhoneView::Create);
@@ -130,6 +132,14 @@ void Runtime::OnBoardReady(Board& board) {
 void Runtime::Start() {
     bool expected = false;
     if (!start_started_.compare_exchange_strong(expected, true)) return;
+#if defined(METALIO_M1_OFFLINE) || defined(METALIO_M2)
+    BootView::SetReady();
+    Navigation::Get().Start();
+#ifndef METALIO_M2
+    StartTerminalSmokeTest();
+#endif
+    return;
+#endif
     // Ordinary FreeRTOS task creation requires an internal-RAM stack, which
     // competes with the modem and network tasks during startup.
     if (xTaskCreateWithCaps(StartTask, "app_install", 8192, this, 4, nullptr,

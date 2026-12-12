@@ -1,4 +1,7 @@
 #include "application.h"
+#ifdef METALIO_M2
+#include "display/agent_ui/apps/terminal/m2_server.h"
+#endif
 #include "board.h"
 #include "display.h"
 #include "system_info.h"
@@ -826,6 +829,15 @@ void Application::Start() {
 //     }
 // #endif
 
+#ifdef METALIO_M2
+    agent_ui::StartM2Server();
+    SetDeviceState(kDeviceStateIdle);
+    return;
+#elif defined(METALIO_M1_OFFLINE)
+    ESP_LOGI(TAG, "M1_OFFLINE: skipping network and provisioning");
+    SetDeviceState(kDeviceStateIdle);
+    return;
+#endif
     /* Wait for the network to be ready */
     board.StartNetwork();
 

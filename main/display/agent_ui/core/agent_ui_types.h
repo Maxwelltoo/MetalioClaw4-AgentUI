@@ -13,6 +13,7 @@ enum class ScreenId : uint8_t {
     Settings,
     ExternalAppHost,
     DisplayDebug,
+    Terminal,
     Boot,
     Standby,
     Power,
