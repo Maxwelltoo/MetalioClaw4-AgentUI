@@ -10,6 +10,7 @@
 #include "application.h"
 #include "assets/lang_config.h"
 #include "i18n.h"
+#include "settings.h"
 #include "system_info.h"
 
 #define TAG "main"
@@ -33,6 +34,12 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
+#ifdef METALIO_M2
+    {
+        Settings wifi("network", true);
+        if (wifi.GetInt("type", 1) != 0) wifi.SetInt("type", 0);
+    }
+#endif
     // UI locale from NVS (must run before first screen create).
     I18n::Init();
 
