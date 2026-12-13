@@ -117,7 +117,9 @@ void Nt26Board::StartNetwork() {
 
     modem_ = std::make_unique<UartEthModem>(config);
     modem_->SetDebug(false);
+#ifndef METALIO_BOARD_CHECKS
     modem_->SetPdpContext("eapn1.net", "IP");
+#endif
     modem_->SetNetworkEventCallback([this](UartEthModem::UartEthModemEvent event) {
         ESP_LOGI(TAG, "Modem event: %s", UartEthModem::GetNetworkEventName(event));
         switch (event) {

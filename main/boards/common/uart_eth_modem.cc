@@ -1772,6 +1772,26 @@ esp_err_t UartEthModem::RunNormalModeInitSequence() {
         }
     }
 
+#ifdef METALIO_BOARD_CHECKS
+    // The physical nano-SIM is slot zero. Do not test against the built-in SIM.
+    int slot = -1;
+    if (SendAt("AT+ECSIMCFG?", resp, 5000) == ESP_OK) {
+        const auto pos = resp.find("\"SimSlot\",");
+        if (pos != std::string::npos) sscanf(resp.c_str() + pos, "\"SimSlot\",%d", &slot);
+    }
+    ESP_LOGI("BoardCheck", "sim initial=%d", slot);
+    if (slot == 1) {
+        if (SendAt("AT+CFUN=0", resp, 8000) != ESP_OK ||
+            SendAt("AT+ECSIMCFG=SimSlot,0", resp, 5000) != ESP_OK) {
+            SendAt("AT+CFUN=1", resp, 15000);
+            SetNetworkEvent(UartEthModemEvent::ErrorInitFailed);
+            return ESP_FAIL;
+        }
+    } else if (slot != 0) {
+        SetNetworkEvent(UartEthModemEvent::ErrorInitFailed);
+        return ESP_FAIL;
+    }
+#endif
     // Enter full functionality mode (CFUN=1)
     ret = SendAt("AT+CFUN=1", resp, 3000);
     if (ret != ESP_OK) {
