@@ -259,7 +259,7 @@ endif()
 
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} "${PROJECT_DIR}/terminal/m1-demo/main.lua"
-                    PRIV_INCLUDE_DIRS "${PROJECT_DIR}/terminal/m1-bindings"
+                    PRIV_INCLUDE_DIRS "${PROJECT_DIR}/terminal/runtime"
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     WHOLE_ARCHIVE
                     )
@@ -278,7 +278,7 @@ if(METALIO_COMPACT AND METALIO_M2)
                            DEPENDS "${m3_tool}" "${src}" ${corpus} VERBATIM)
         target_sources(${COMPONENT_LIB} PRIVATE "${dst}")
     endforeach()
-    set_property(SOURCE display/agent_ui/core/fonts.cc "${PROJECT_DIR}/terminal/m1-bindings/terminal_bindings.c" APPEND PROPERTY COMPILE_DEFINITIONS METALIO_COMPACT=1)
+    set_property(SOURCE display/agent_ui/core/fonts.cc "${PROJECT_DIR}/terminal/runtime/terminal_bindings.c" APPEND PROPERTY COMPILE_DEFINITIONS METALIO_COMPACT=1)
 endif()
 option(METALIO_BOARD_CHECKS "Enable USB-only hardware tests" OFF)
 if(METALIO_M2 AND METALIO_BOARD_CHECKS)
