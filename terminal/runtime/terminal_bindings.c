@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0
- * M1 adaptation of ESP-Claw lua_lvgl_core_widgets.c (label/button text and
+ * Adaptation of ESP-Claw lua_lvgl_core_widgets.c (label/button text and
  * alignment), lua_lvgl_methods.c (method names) at 9b23c15. The host owns
  * the LVGL thread. VM, event queue and embedded screen are implemented here.
  */
@@ -23,6 +23,7 @@ typedef struct {
 } widget_t;
 
 typedef struct {
+    terminal_host_t host;
     lua_State *L;
     lv_timer_t *timer;
     widget_t widgets[MAX_WIDGETS];
@@ -37,20 +38,19 @@ typedef struct {
 static session_t app;
 static char last_error[192];
 
-#if defined(ESP_PLATFORM) && defined(METALIO_COMPACT)
-#include "esp_heap_caps.h"
-#endif
+static void *default_resize(void *ptr, size_t size)
+{
+    if (!size) { free(ptr); return NULL; }
+    return realloc(ptr, size);
+}
+
 static void *vm_alloc(void *ud, void *ptr, size_t old, size_t size)
 {
     session_t *s = ud;
     if (!ptr) old = 0;
-    if (!size) { free(ptr); s->used -= old; return NULL; }
+    if (!size) { s->host.resize(ptr, 0); s->used -= old; return NULL; }
     if (size > VM_LIMIT - (s->used - old)) return NULL;
-#if defined(ESP_PLATFORM) && defined(METALIO_COMPACT)
-    void *p = heap_caps_realloc(ptr, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#else
-    void *p = realloc(ptr, size);
-#endif
+    void *p = s->host.resize(ptr, size);
     if (p) s->used = s->used - old + size;
     return p;
 }
@@ -58,7 +58,7 @@ static void *vm_alloc(void *ud, void *ptr, size_t old, size_t size)
 static void limit(lua_State *L, lua_Debug *debug)
 {
     (void)debug;
-    luaL_error(L, "M1 instruction budget exceeded");
+    luaL_error(L, "Lua instruction budget exceeded");
 }
 
 static void deleted(lv_event_t *event)
@@ -199,7 +199,7 @@ static int on(lua_State *L)
 static int request(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);
-    if (app.exit_requested || app.request != LUA_NOREF) { lua_pushboolean(L, 0); return 1; }
+    if (!app.host.reply || app.exit_requested || app.request != LUA_NOREF) { lua_pushboolean(L, 0); return 1; }
     lua_pushvalue(L, 1);
     app.request = luaL_ref(L, LUA_REGISTRYINDEX);
     app.requested_at = lv_tick_get();
@@ -255,7 +255,7 @@ static int dispatch(lua_State *L)
         lua_rawgeti(L, LUA_REGISTRYINDEX, app.request);
         luaL_unref(L, LUA_REGISTRYINDEX, app.request);
         app.request = LUA_NOREF;
-        lua_pushstring(L, (app.sequence++ & 1) ? "NAS CPU  54%" : "NAS CPU  37%");
+        lua_pushstring(L, app.host.reply(app.sequence++));
         lua_call(L, 1, 0);
     }
     return 0;
@@ -293,7 +293,7 @@ bool terminal_bindings_alive(void) { return app.L && !app.closing && !app.exit_r
 const char *terminal_bindings_error(void) { return last_error; }
 
 bool terminal_bindings_start(lv_obj_t *parent, const char *script, size_t len,
-                             char *error, size_t error_size)
+                             const terminal_host_t *host, char *error, size_t error_size)
 {
     if (error && error_size) error[0] = 0;
     if (app.L) {
@@ -305,6 +305,8 @@ bool terminal_bindings_start(lv_obj_t *parent, const char *script, size_t len,
         snprintf(last_error, sizeof(last_error), "invalid parent or source length");
         goto fail;
     }
+    app.host = host ? *host : (terminal_host_t){0};
+    if (!app.host.resize) app.host.resize = default_resize;
     app.request = LUA_NOREF;
 #if LUA_VERSION_NUM >= 505
     app.L = lua_newstate(vm_alloc, &app, luaL_makeseed(NULL));
@@ -328,7 +330,7 @@ bool terminal_bindings_start(lv_obj_t *parent, const char *script, size_t len,
     app.timer = lv_timer_create(tick, 10, NULL);
     if (app.timer) return true;
 oom:
-    snprintf(last_error, sizeof(last_error), "M1 allocation failed");
+    snprintf(last_error, sizeof(last_error), "Lua allocation failed");
 fail:
     terminal_bindings_stop();
     if (error && error_size) snprintf(error, error_size, "%s", last_error);

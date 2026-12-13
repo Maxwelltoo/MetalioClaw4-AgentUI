@@ -52,11 +52,26 @@ struct Operation {
 };
 Operation pending;
 
+const char* DemoReply(unsigned sequence) {
+    return (sequence & 1) ? "NAS CPU  54%" : "NAS CPU  37%";
+}
+
 bool Start(const Script& script) {
+    static const terminal_host_t host = {
+#ifdef METALIO_COMPACT
+        [](void* ptr, size_t bytes) -> void* {
+            if (!bytes) { heap_caps_free(ptr); return nullptr; }
+            return heap_caps_realloc(ptr, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        },
+#else
+        nullptr,
+#endif
+        DemoReply,
+    };
     if (!owner) return false;
     const char* src = script.data ? script.data : reinterpret_cast<const char*>(script_start);
     size_t size = script.data ? script.len : static_cast<size_t>(script_end - script_start);
-    return terminal_bindings_start(owner, src, size, nullptr, 0) && terminal_bindings_alive();
+    return terminal_bindings_start(owner, src, size, &host, nullptr, 0) && terminal_bindings_alive();
 }
 
 bool Restore() {
