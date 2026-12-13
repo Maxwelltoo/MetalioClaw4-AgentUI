@@ -1,4 +1,6 @@
 #include "standby_view.h"
+#include "lock_overlay.h"
+#include "touch_feed.h"
 
 #include <algorithm>
 #include <atomic>
@@ -179,6 +181,9 @@ void OnSliderReleased(lv_event_t* event) {
     const bool completed =
         lv_event_get_code(event) == LV_EVENT_RELEASED &&
         s_ui.drag_offset >= kUnlockThreshold;
+    ESP_LOGI(kTag, "Slider release lost=%d offset=%d completed=%d",
+             lv_event_get_code(event) == LV_EVENT_PRESS_LOST,
+             s_ui.drag_offset, completed);
     if (completed) {
         UnlockToSource();
     } else {
@@ -188,16 +193,9 @@ void OnSliderReleased(lv_event_t* event) {
 
 void CreateLockUi() {
     const auto& colors = Theme::Get().colors();
-    s_ui.lock_overlay = lv_obj_create(s_ui.source_screen);
-    lv_obj_remove_style_all(s_ui.lock_overlay);
-    lv_obj_set_size(s_ui.lock_overlay, metrics::kDisplaySize,
-                    metrics::kDisplaySize);
-    lv_obj_set_pos(s_ui.lock_overlay, 0, 0);
-    lv_obj_set_style_bg_color(
-        s_ui.lock_overlay, lv_color_hex(colors.background), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s_ui.lock_overlay, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_remove_flag(s_ui.lock_overlay, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(s_ui.lock_overlay, LV_OBJ_FLAG_CLICKABLE);
+    s_ui.lock_overlay = lock_overlay::Create(metrics::kDisplaySize,
+                                              metrics::kStatusBarHeight,
+                                              lv_color_hex(colors.background));
 
     s_ui.time_label = lv_label_create(s_ui.lock_overlay);
     lv_obj_set_style_text_font(s_ui.time_label, fonts::LargeBold(),
@@ -327,6 +325,7 @@ void EnterScreenOff() {
         return;
     }
 
+    touch_feed_log_lock_state("off", StandbyView::SliderHitTest());
     s_ui.dragging = false;
     if (s_ui.expression != nullptr) {
         s_ui.expression->SetRenderingPaused(true);
@@ -479,6 +478,7 @@ void WakeLockScreen() {
     PerformanceManager::Get().SetStandbyPhase(
         StandbyPerformancePhase::Dim);
     ScheduleScreenOff();
+    touch_feed_log_lock_state("wake", StandbyView::SliderHitTest());
     ESP_LOGI(kTag,
              "Lock screen visible; peripheral recovery continues on worker");
 }
@@ -497,13 +497,13 @@ void UnlockToSource() {
     StatusBar::Get().SetLockScreenMode(false);
 
     DeleteLockUi();
-    if (s_ui.source_screen != nullptr &&
-        lv_obj_is_valid(s_ui.source_screen)) {
+    if (s_ui.source_screen != nullptr && s_ui.source_screen == lv_screen_active()) {
         SendAppLifecycle(s_ui.source_screen, AppLifecycleEvent::Resume);
-        if (Runtime::Get().IsHomeScreen(s_ui.source_screen)) {
+        if (s_ui.source_screen && Runtime::Get().IsHomeScreen(s_ui.source_screen)) {
             Runtime::Get().SetHomeRenderingPaused(false);
         }
     }
+    lock_overlay::UnwatchSource(&s_ui.source_screen);
     if (Backlight* backlight = Board::GetInstance().GetBacklight()) {
         backlight->RestoreBrightness();
     }
@@ -520,6 +520,10 @@ void UnlockToSource() {
 }
 
 }  // namespace
+
+bool StandbyView::SliderHitTest() {
+    return s_ui.active && !s_ui.black && lock_overlay::ThumbHit(s_ui.slider_thumb);
+}
 
 void StandbyView::Show(bool screen_off_immediately) {
     if (s_ui.peripherals_pending) {
@@ -547,12 +551,19 @@ void StandbyView::Show(bool screen_off_immediately) {
     s_screen_off_snapshot.store(false, std::memory_order_release);
     s_ui.dragging = false;
     s_ui.black_overlay = nullptr;
+    // Lifecycle callbacks can navigate synchronously. Track deletion before
+    // dispatch so even a screen destroyed by Suspend cannot leave a stale ref.
+    if (!lock_overlay::WatchSource(&s_ui.source_screen)) {
+        ESP_LOGW(kTag, "Unable to track lock source lifetime");
+        s_ui.source_screen = nullptr;
+    }
     SendAppLifecycle(s_ui.source_screen, AppLifecycleEvent::Suspend);
-    if (Runtime::Get().IsHomeScreen(s_ui.source_screen)) {
+    if (s_ui.source_screen && Runtime::Get().IsHomeScreen(s_ui.source_screen)) {
         Runtime::Get().SetHomeRenderingPaused(true);
     }
     CreateLockUi();
     StatusBar::Get().SetLockScreenMode(true);
+    touch_feed_log_lock_state("show", SliderHitTest());
     IdlePower::Get().SetStandbyActive(true);
     AudioOutput_SetStandby(true);
     if (Backlight* backlight = Board::GetInstance().GetBacklight()) {

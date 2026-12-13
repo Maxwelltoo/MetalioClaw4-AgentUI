@@ -24,6 +24,10 @@ void (*s_activity_callback)() = nullptr;
 TouchActivityGate s_activity_gate;
 std::atomic<uint32_t> s_activity_epoch{0};
 uint32_t s_last_activity_epoch = 0;
+// Independent totals from the two sides of the snapshot handoff. Logging only
+// on lock transitions keeps the touch reader and LVGL polling free of I/O.
+std::atomic<uint32_t> s_samples{0}, s_contacts{0}, s_errors{0};
+uint32_t s_reads = 0, s_pressed_reads = 0;  // LVGL owner only
 
 struct TouchSnapshot {
     bool pressed = false;
@@ -90,7 +94,9 @@ esp_err_t UpdateSnapshotFromChip() {
         return err;
     }
 
+    s_samples.fetch_add(1, std::memory_order_relaxed);
     if (cnt > 0) {
+        s_contacts.fetch_add(1, std::memory_order_relaxed);
         next.pressed = true;
         next.x = static_cast<int16_t>(points[0].x);
         next.y = static_cast<int16_t>(points[0].y);
@@ -129,6 +135,7 @@ void ReaderTask(void* /*arg*/) {
         if (err == ESP_OK) {
             consecutive_errors = 0;
         } else {
+            s_errors.fetch_add(1, std::memory_order_relaxed);
             if (consecutive_errors++ == 0) {
                 ClearSnapshot();
             }
@@ -162,6 +169,8 @@ void IndevReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
         xSemaphoreGive(s_mutex);
     }
 
+    ++s_reads;
+    if (snap.pressed) ++s_pressed_reads;
     data->point.x = snap.x;
     data->point.y = snap.y;
     data->state =
@@ -230,6 +239,14 @@ void touch_feed_attach_indev(lv_indev_t* indev) {
 void touch_feed_set_activity_callback(void (*callback)()) {
     s_activity_callback = callback;
     s_activity_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+void touch_feed_log_lock_state(const char* phase, bool thumb_hit) {
+    ESP_LOGI(kTag, "lock=%s thumb_hit=%d samples=%u contacts=%u errors=%u reads=%u pressed=%u",
+             phase, thumb_hit, unsigned(s_samples.load(std::memory_order_relaxed)),
+             unsigned(s_contacts.load(std::memory_order_relaxed)),
+             unsigned(s_errors.load(std::memory_order_relaxed)), unsigned(s_reads),
+             unsigned(s_pressed_reads));
 }
 
 void touch_feed_set_period(uint32_t period_ms) {

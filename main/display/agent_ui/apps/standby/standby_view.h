@@ -16,6 +16,8 @@ public:
     static void WakeScreen();
     static void CompleteAudioWake();
     static void CompletePeripheralWake(bool ready);
+    // LVGL owner only. True if a new press at the thumb center hits the thumb.
+    static bool SliderHitTest();
     static bool IsActive();
     static bool IsScreenOff();
     static uint32_t ScreenOffGeneration();

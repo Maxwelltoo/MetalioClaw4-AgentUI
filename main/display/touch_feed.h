@@ -16,3 +16,6 @@ void touch_feed_set_period(uint32_t period_ms);
 void touch_feed_pause();
 void touch_feed_resume();
 void touch_feed_stop();
+
+// Aggregate counters only. No input coordinates or data from the active app.
+void touch_feed_log_lock_state(const char* phase, bool thumb_hit);
