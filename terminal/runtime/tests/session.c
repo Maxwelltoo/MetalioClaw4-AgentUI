@@ -21,7 +21,7 @@ static void flush(lv_display_t *d, const lv_area_t *area, uint8_t *pixels) {
     (void)area; (void)pixels;
     lv_display_flush_ready(d);
 }
-int main(void) {
+int main(int argc, char **argv) {
     lv_init();
     lv_display_t *d = lv_display_create(320, 240);
     static uint32_t pixels[320 * 20];
@@ -45,6 +45,18 @@ int main(void) {
     const char offline[] = "assert(not require('terminal').request(function() end));require('terminal').exit()";
     CHECK(terminal_bindings_start(parent, offline, strlen(offline), NULL, NULL, 0));
     CHECK(!terminal_bindings_alive());
+    for (int i = 1; i < argc; ++i) {
+        FILE *file = fopen(argv[i], "rb");
+        CHECK(file);
+        char source[65537];
+        size_t len = fread(source, 1, sizeof(source), file);
+        CHECK(feof(file) && !ferror(file) && len < sizeof(source));
+        fclose(file);
+        CHECK(terminal_bindings_start(parent, source, len, &host, NULL, 0));
+        CHECK(terminal_bindings_alive());
+        terminal_bindings_stop();
+        CHECK(!blocks && !lv_obj_get_child_count(parent));
+    }
     lv_deinit();
     return 0;
 }

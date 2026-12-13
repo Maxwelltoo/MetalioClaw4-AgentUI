@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${LVGL_DIR:?Set LVGL_DIR to an absolute LVGL 9 source path}"
+: "${LUA_DIR:?Set LUA_DIR to an absolute Lua source path containing lua.h}"
+build=${1:?Supply a build directory}
+cmake -S runtime -B "$build" -DLVGL_DIR="$LVGL_DIR" -DLUA_DIR="$LUA_DIR"
+cmake --build "$build" --parallel "${JOBS:-8}"
+ctest --test-dir "$build" --output-on-failure
+"$build/session_test" examples/nas/main.lua examples/nas/clear.lua
