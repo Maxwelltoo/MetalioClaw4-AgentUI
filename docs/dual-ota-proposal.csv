@@ -1,0 +1,11 @@
+# Budget only. Do not flash over the factory layout.
+# Name, Type, SubType, Offset, Size, Flags
+nvsfactory, data, nvs, 0xa000, 200K,
+nvs, data, nvs, 0x3c000, 840K,
+phy_init, data, phy, 0x10e000, 4K,
+model, data, spiffs, 0x10f000, 956K,
+ota_0, app, ota_0, 0x200000, 11M,
+ota_1, app, ota_1, 0xd00000, 11M,
+resources, data, spiffs, 0x1800000, 7M,
+factory_test, data, spiffs, 0x1f00000, 600K,
+otadata, data, ota, 0x1f96000, 8K,
