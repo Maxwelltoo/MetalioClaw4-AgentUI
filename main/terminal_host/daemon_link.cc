@@ -1,0 +1,218 @@
+#include "daemon_link.h"
+#include "nas_snapshot.h"
+#include "board.h"
+#include "ui_dispatcher.h"
+#include "agent_ui/apps/standby/standby_view.h"
+#include "esp_timer.h"
+#include "esp_random.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
+#include "nvs.h"
+#include "psa/crypto.h"
+#include <new>
+
+namespace agent_ui::terminal {
+namespace {
+constexpr size_t kConfig = 36;
+constexpr int64_t kPoll = 15000000;
+const std::atomic<uint32_t>* station;
+TaskHandle_t worker;
+std::atomic<unsigned> revision{0}, subscription{0};
+struct Job {
+    std::atomic<int> refs{2};
+    std::atomic<bool> ready{false}, cancelled{false};
+    uint8_t op = 0, len = 0, message[128]{};
+    int64_t deadline = 0;
+    const char* error = "offline";
+    terminal_snapshot_t result{};
+    void Drop() { if (refs.fetch_sub(1) == 1) delete this; }
+};
+std::atomic<Job*> pending{nullptr};
+void Clear(uint8_t* p, size_t size) {
+    volatile uint8_t* b = p;
+    while (size--) *b++ = 0;
+}
+struct Link {
+    mbedtls_svc_key_id_t key{};
+    sockaddr_in host{};
+    bool configured = false;
+    void Load() {
+        if (configured) psa_destroy_key(key);
+        configured = false;
+        nvs_handle_t nvs;
+        if (nvs_open("metalio_link", NVS_READONLY, &nvs) != ESP_OK) return;
+        uint8_t buf[kConfig]{};
+        size_t n = sizeof(buf);
+        auto rc = nvs_get_blob(nvs, "config", buf, &n);
+        nvs_close(nvs);
+        if (rc == ESP_OK && n == kConfig) {
+            host.sin_family = AF_INET;
+            host.sin_port = htons(18793);
+            memcpy(&host.sin_addr, buf, 4);
+            psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+            psa_set_key_type(&attrs, PSA_KEY_TYPE_AES);
+            psa_set_key_bits(&attrs, 256);
+            psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+            psa_set_key_algorithm(&attrs, PSA_ALG_GCM);
+            configured = psa_import_key(&attrs, buf+4, 32, &key) == PSA_SUCCESS;
+            psa_reset_key_attributes(&attrs);
+        }
+        Clear(buf, sizeof(buf));
+    }
+};
+struct Connection {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    ~Connection() { if (fd >= 0) close(fd); }
+    bool Transfer(uint8_t* bytes, size_t n, bool sending = false) {
+        while (n) {
+            int count = sending ? send(fd, bytes, n, 0) : recv(fd, bytes, n, 0);
+            if (count <= 0) return false;
+            bytes += count;
+            n -= count;
+        }
+        return true;
+    }
+    bool Exchange(const Link& link, uint8_t op, Job* job, uint8_t (&data)[144]) {
+        if (fd < 0) return false;
+        timeval timeout{1, 500000};
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = station->load();
+        if (!local.sin_addr.s_addr || bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) ||
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
+            connect(fd, reinterpret_cast<const sockaddr*>(&link.host), sizeof(link.host))) return false;
+        uint8_t aad[28], wire[172];
+        if (!Transfer(aad, 16)) return false;
+        esp_fill_random(wire, 12);
+        memcpy(aad+16, wire, 12);
+        uint8_t req[144] = {1, op, 255, 0, 2, 208, 2, 208}; // Claw 4, 720 x 720
+        BatterySnapshot b{};
+        if (Board::GetInstance().GetBatterySnapshot(b) && b.has_data && b.fresh) {
+            req[2] = b.level;
+            req[3] = b.charging;
+        }
+        if (job) {
+            if (job->cancelled || esp_timer_get_time() >= job->deadline) return false;
+            req[8] = job->len;
+            memcpy(req+9, job->message, job->len);
+        }
+        size_t n = 0;
+        if (psa_aead_encrypt(link.key, PSA_ALG_GCM, wire, 12, aad, 16, req, sizeof(req), wire+12, 160, &n) != PSA_SUCCESS || n != 160) return false;
+        if (!Transfer(wire, sizeof(wire), true)) return false;
+        // Only a metric request can start a bounded, cold Linux collector.
+        if (op == 1) {
+            timeout = {12, 0};
+            if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return false;
+        }
+        if (!Transfer(wire, sizeof(wire))) return false;
+        return psa_aead_decrypt(link.key, PSA_ALG_GCM, wire, 12, aad, sizeof(aad), wire+12, 160, data, sizeof(data), &n) == PSA_SUCCESS &&
+               n == sizeof(data) && data[0] == 1 && data[1] == op && data[2] <= 4 && data[3] <= 128;
+    }
+};
+void Complete(Job& job, const uint8_t* data) {
+    static constexpr const char* errors[] = {nullptr, "unavailable", "denied", "empty", "busy"};
+    job.error = errors[data[2]];
+    if (job.error) return;
+    if (job.op == 2 && data[3] == 4) {
+        uint32_t seconds;
+        memcpy(&seconds, data+4, 4);
+        job.result.fields[job.result.count++] = {"seconds", ntohl(seconds), TERMINAL_INTEGER};
+    } else if (job.op == 4 && data[3] && !memchr(data+4, 0, data[3])) {
+        memcpy(job.result.text, data+4, data[3]);
+    } else if (job.op != 3 || data[3]) job.error = "invalid_reply";
+}
+void Run(void*) {
+    Link link;
+    unsigned loaded = ~0u, previous = 0;
+    int64_t next = 0;
+    for (;;) {
+        auto r = revision.load();
+        if (loaded != r) { link.Load(); loaded = r; next = 0; }
+        auto sub = subscription.load();
+        if (sub != previous) { previous = sub; next = 0; }
+        Job* job = pending.exchange(nullptr);
+        auto now = esp_timer_get_time();
+        bool online = link.configured && station->load() && !StandbyView::IsScreenOff();
+        if (online && (job || now >= next)) {
+            uint8_t op = job ? job->op : (sub & 1);
+            uint8_t reply[144]{};
+            const bool valid = Connection().Exchange(link, op, job, reply) && revision.load() == r;
+            if (job) {
+                if (valid) Complete(*job, reply);
+            } else {
+                next = now + (valid && !reply[2] ? kPoll : 5000000);
+                if (valid && op == 1 && !reply[2] && reply[3] == 21) {
+                    auto at = esp_timer_get_time();
+                    uint8_t sample[21];
+                    memcpy(sample, reply+4, sizeof(sample));
+                    UiDispatcher::Post([sample, at, sub, r] {
+                        if (subscription.load() == sub && revision.load() == r) nas.Accept(sample, sizeof(sample), at);
+                    });
+                }
+            }
+        }
+        if (job) { job->ready.store(true); job->Drop(); }
+        if (!online) next = 0;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+    }
+}
+bool Subscribe(const char* name, bool enabled) {
+    if (!worker || strcmp(name, "nas.status")) return false;
+    unsigned value = subscription.load();
+    if (bool(value & 1) != enabled) subscription.fetch_add(1);
+    xTaskNotifyGive(worker);
+    return true;
+}
+void* Begin(const char* name, const char* text, size_t len) {
+    if (!worker || len > 128 || (len && !text)) return nullptr;
+    int op = !strcmp(name, "rpc.system.uptime") ? 2 : !strcmp(name, "session.send") ? 3 : !strcmp(name, "session.recv") ? 4 : 0;
+    if (!op || (op == 3) != (len > 0)) return nullptr;
+    auto* job = new (std::nothrow) Job;
+    if (!job) return nullptr;
+    job->op = op;
+    job->len = len;
+    job->deadline = esp_timer_get_time() + 4500000;
+    if (len) memcpy(job->message, text, len);
+    Job* empty = nullptr;
+    if (!pending.compare_exchange_strong(empty, job)) { delete job; return nullptr; }
+    xTaskNotifyGive(worker);
+    return job;
+}
+bool Poll(void* handle, terminal_snapshot_t* out, const char** error) {
+    auto& job = *static_cast<Job*>(handle);
+    if (!job.ready.load()) return false;
+    *error = job.error;
+    *out = job.result;
+    return true;
+}
+void Release(void* handle) {
+    auto* job = static_cast<Job*>(handle);
+    job->cancelled = true;
+    job->Drop();
+}
+}  // namespace
+const terminal_remote_t remote{Subscribe, Begin, Poll, Release};
+void StartLink(const std::atomic<uint32_t>* ip) {
+    station = ip;
+    xTaskCreateWithCaps(Run, "metalio_link", 8192, nullptr, 3, &worker, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+bool ConfigureLink(const uint8_t* config) {
+    if (config && !(config[0] == 10 || (config[0] == 192 && config[1] == 168) ||
+                    (config[0] == 172 && (config[1] & 240) == 16))) return false;
+    nvs_handle_t store;
+    if (nvs_open("metalio_link", NVS_READWRITE, &store) != ESP_OK) return false;
+    auto rc = config ? nvs_set_blob(store, "config", config, kConfig) : nvs_erase_key(store, "config");
+    if (!config && rc == ESP_ERR_NVS_NOT_FOUND) rc = ESP_OK;
+    if (rc == ESP_OK) rc = nvs_commit(store);
+    nvs_close(store);
+    if (rc != ESP_OK) return false;
+    revision.fetch_add(1);
+    if (worker) xTaskNotifyGive(worker);
+    UiDispatcher::Post([] { nas = {}; });
+    return true;
+}
+}  // namespace agent_ui::terminal

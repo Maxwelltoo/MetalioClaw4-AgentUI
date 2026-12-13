@@ -297,7 +297,8 @@ if(METALIO_DEV_SERVER AND METALIO_BOARD_CHECKS)
                  APPEND PROPERTY COMPILE_DEFINITIONS METALIO_BOARD_CHECKS=1)
 endif()
 if(METALIO_DEV_SERVER)
-    target_sources(${COMPONENT_LIB} PRIVATE terminal_host/dev_server.cc terminal_host/pairing.cc)
+    target_sources(${COMPONENT_LIB} PRIVATE terminal_host/dev_server.cc terminal_host/pairing.cc terminal_host/daemon_link.cc)
+    set_property(SOURCE terminal_host/snapshots.cc APPEND PROPERTY COMPILE_DEFINITIONS METALIO_DEV_SERVER=1)
     set_property(SOURCE main.cc application.cc boards/metalio-claw-4/metalio-claw-4.cc
         display/agent_ui/agent_ui_runtime.cc display/agent_ui/apps/terminal/terminal_view.cc
         APPEND PROPERTY COMPILE_DEFINITIONS METALIO_DEV_SERVER=1)

@@ -1,4 +1,7 @@
 #include "snapshots.h"
+#ifdef METALIO_DEV_SERVER
+#include "daemon_link.h"
+#endif
 #include "nas_snapshot.h"
 #include "esp_timer.h"
 #include "board.h"
@@ -88,6 +91,9 @@ void RegisterSnapshots(terminal_host_t& host) {
         {"device.info", ReadDevice, nullptr},
         {"storage.info", nullptr, &volume_ops},
     };
+#ifdef METALIO_DEV_SERVER
+    host.remote = &remote;
+#endif
     host.capabilities = providers;
     host.count = sizeof(providers) / sizeof(providers[0]);
 }

@@ -1,4 +1,5 @@
 #include "pairing.h"
+#include "daemon_link.h"
 #ifdef METALIO_BOARD_CHECKS
 #include "diagnostics/board_check.h"
 #endif
@@ -62,6 +63,20 @@ int Hex(uint8_t ch) {
 
 bool Accept(const uint8_t* line, size_t size) {
     if (size == 5 && !std::memcmp(line, "M2IP?", 5)) return true;
+    if (size == 8 && !memcmp(line, "MLRESET!", 8)) return ConfigureLink(nullptr);
+    if (size == 80 && !memcmp(line, "MLLINK1:", 8)) {
+        uint8_t config[36]{};
+        bool valid = true, nonzero = false;
+        for (size_t i = 0; i < sizeof(config); ++i) {
+            int hi = Hex(line[8+2*i]), lo = Hex(line[9+2*i]);
+            if (hi < 0 || lo < 0) { valid = false; break; }
+            config[i] = hi * 16 + lo;
+            if (i >= 4 && config[i]) nonzero = true;
+        }
+        bool ok = valid && nonzero && ConfigureLink(config);
+        Clear(config, sizeof(config));
+        return ok;
+    }
     if (size != kLineSize || std::memcmp(line, kPair, kPrefixSize)) return false;
     uint8_t candidate[kKeySize]{};
     unsigned nonzero = 0;
@@ -96,7 +111,7 @@ void Reply() {
 
 void PairTask(void*) {
     uint8_t chunk[64];
-    uint8_t line[kLineSize + 1];  // allow CR before LF
+    uint8_t line[81];  // USB-only daemon pairing includes 4 address bytes.
     size_t used = 0;
     bool discard = false;
     TickType_t last_rx = 0;
@@ -159,6 +174,7 @@ void StartPairingWifi() {
         ESP_LOGE(kTag, "M2 network initialization failed");
         return;
     }
+    StartLink(&station_ip);
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
     if (xTaskCreateWithCaps(PairTask, "pair_usb", 4096, nullptr, 3, nullptr,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
