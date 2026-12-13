@@ -1,0 +1,17 @@
+{
+  "at":"04-08 09:30",
+  "total":{"calls":48,"missing":2,"tokens":"108.50K","usd":"1.350"},
+  "failed":3,"forwarded":4,
+  "models":[
+    {"name":"gemini-2.5-pro","calls":25,"missing":0,"tokens":"68.50K","usd":"1.050"},
+    {"name":"qwen-3","calls":21,"missing":0,"tokens":"39.00K","usd":"0.300"},
+    {"name":"其他模型","calls":2,"missing":2,"tokens":"1.00K"}
+  ],
+  "trend":[
+    {"calls":6,"missing":0,"tokens":"15.00K","usd":"0.150"},
+    {"calls":0,"missing":0},
+    {"calls":12,"missing":2,"tokens":"25.00K","usd":"0.300"},
+    {"calls":30,"missing":0,"tokens":"68.50K","usd":"0.900"}
+  ],
+  "peak_5h":93,"seen_5h":3,"peak_7d":58,"seen_7d":2
+}
