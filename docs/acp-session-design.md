@@ -1,6 +1,6 @@
 # 持久 Agent 会话与数据卡片 · 设计提案
 
-2026-12-14。现有 `session.send` / `session.recv` 是临时回环测试队列，不能作为会话历史或审批队列。本文尚未实施。NAS 上仅对 Hermes 做了 `initialize`，v1 返回 `loadSession`、`list`、`resume`、`fork` 和图片输入支持。未创建会话、读取历史或执行推理。
+2026-12-14。现有 `session.send` / `session.recv` 是临时回环测试队列，不能作为会话历史或审批队列。以下保留最初设计，已完成的子集及限制见 [M4 操作与验收](m4.md)。原型开发与测试采用独立 Codex ACP，以下初始化记录早于该决定。NAS 上仅对 Hermes 做了 `initialize`，v1 返回 `loadSession`、`list`、`resume`、`fork` 和图片输入支持。未创建会话、读取历史或执行推理。
 
 ## 标准与边界
 
