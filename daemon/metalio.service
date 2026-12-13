@@ -1,0 +1,23 @@
+[Unit]
+Description=Metalio single-device LAN service
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.local/lib/metalio/metalio.py serve
+RuntimeDirectory=metalio
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+LimitCORE=0
+LimitNOFILE=64
+TasksMax=64
+MemoryMax=128M
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

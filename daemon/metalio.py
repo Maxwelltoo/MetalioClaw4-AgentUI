@@ -1,0 +1,279 @@
+#!/usr/bin/python3
+"""Single-device LAN service and same-user CLI. Python 3.11+."""
+import argparse
+import collections
+import ipaddress
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+PORT = 18793
+OK, UNAVAILABLE, DENIED, EMPTY, BUSY = range(5)
+STATUS = ('ok', 'unavailable', 'denied', 'empty', 'busy')
+FIELDS = ('cpu', 'memory', 'vol1', 'vol2', 'hours', 'running', 'total', 'unhealthy', 'failed', 'jobs')
+OPS = ('status', 'device.info', 'battery.read', 'session.recv', 'session.send')
+QUEUE_LIMIT = 16
+CONFIG = Path.home() / '.config/metalio'
+
+
+def configuration(directory=CONFIG):
+    address = ipaddress.IPv4Address((directory / 'address').read_text().strip())
+    if not any(address in ipaddress.ip_network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
+        raise ValueError('RFC1918 address required')
+    path = directory / 'key'
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+            info.st_mode & 0o077 or info.st_size != 32):
+        raise ValueError('expected a private 32-byte key file')
+    return str(address), path.read_bytes()
+
+
+def socket_path():
+    base = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+    directory = base / 'metalio'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError('unsafe runtime directory')
+    return directory / 'control.sock'
+
+
+def encode(sample):
+    values = []
+    for i, name in enumerate(FIELDS):
+        n = sample.get(name)
+        if n is None and i >= 2:
+            n = 65535
+        elif type(n) is not int or not 0 <= n <= (100 if i < 4 else 65534):
+            raise ValueError('invalid sample')
+        values.append(n)
+    return struct.pack('!B10H', 1, *values)
+
+
+def collect():
+    # Fixed, local, trusted collector. Device and CLI supply no arguments.
+    script = Path(__file__).resolve().with_name('collect.py')
+    data = subprocess.check_output(['/usr/bin/python3', '-I', str(script)], timeout=9,
+                                   stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return encode(json.loads(data))
+
+
+def valid_text(data):
+    return 0 < len(data) <= 128 and '\x00' not in data.decode('utf-8')
+
+
+def read_exact(conn, size, deadline):
+    buf = bytearray()
+    while len(buf) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        conn.settimeout(remaining)
+        block = conn.recv(size - len(buf))
+        if not block:
+            raise EOFError
+        buf.extend(block)
+    return bytes(buf)
+
+
+class Service:
+    def __init__(self, key, sampler=collect):
+        self.cipher = AESGCM(key)
+        self.lock = threading.Lock()
+        self.sampler = sampler
+        self.sample_lock = threading.Lock()
+        self.sample = None
+        self.expiry = 0
+        self.seen = None
+        self.width = self.height = self.battery = self.charging = None
+        self.inbox = collections.deque()
+        self.outbox = collections.deque()
+
+    def metrics(self):
+        if not self.sample_lock.acquire(blocking=False):
+            return BUSY, b''
+        try:
+            if time.monotonic() >= self.expiry:
+                try:
+                    self.sample = self.sampler()
+                except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+                    self.sample = None
+                self.expiry = time.monotonic() + (10 if self.sample else 2)
+            return (OK, self.sample) if self.sample else (UNAVAILABLE, b'')
+        finally:
+            self.sample_lock.release()
+
+    def device(self, request):
+        version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
+        payload = request[9:9+size]
+        if (version != 1 or op > 4 or (level > 100 and level != 255) or charging > 1 or
+                size > 128 or any(request[9+size:]) or (op != 3 and size)):
+            return DENIED, b''
+        if op == 3:
+            try:
+                if not valid_text(payload):
+                    return DENIED, b''
+            except UnicodeError:
+                return DENIED, b''
+        with self.lock:
+            self.seen = time.monotonic()
+            self.width, self.height = width, height
+            self.battery = None if level == 255 else level
+            self.charging = bool(charging) if level != 255 else None
+            if op == 3:
+                if len(self.inbox) >= QUEUE_LIMIT:
+                    return BUSY, b''
+                self.inbox.append(payload)
+            if op == 4:
+                return (OK, self.outbox.popleft()) if self.outbox else (EMPTY, b'')
+        if op == 1:
+            return self.metrics()
+        if op == 2:
+            return OK, struct.pack('!I', int(time.clock_gettime(time.CLOCK_BOOTTIME)) & 0xffffffff)
+        return OK, b''
+
+    def tcp(self, conn):
+        challenge = secrets.token_bytes(16)
+        conn.settimeout(2)
+        conn.sendall(challenge)
+        packet = read_exact(conn, 172, time.monotonic() + 3)
+        nonce = packet[:12]
+        request = self.cipher.decrypt(nonce, packet[12:], challenge)
+        status, payload = self.device(request)
+        response = (bytes((1, request[1], status, len(payload))) + payload).ljust(144, b'\x00')
+        reply_nonce = secrets.token_bytes(12)
+        conn.settimeout(2)
+        conn.sendall(reply_nonce + self.cipher.encrypt(reply_nonce, response, challenge + nonce))
+
+    def command(self, cmd):
+        op = cmd.get('op')
+        if op not in OPS or cmd.get('session', 'default') != 'default':
+            return {'status': 'denied'}
+        with self.lock:
+            age = None if self.seen is None else int(time.monotonic() - self.seen)
+            result = {'status': 'ok', 'session': 'default'}
+            if op == 'session.send':
+                text = cmd.get('text')
+                if not isinstance(text, str) or not valid_text(text.encode()):
+                    return {'status': 'denied'}
+                if len(self.outbox) >= QUEUE_LIMIT:
+                    return {'status': 'busy'}
+                self.outbox.append(text.encode())
+            elif op == 'session.recv':
+                if not self.inbox:
+                    return {'status': 'empty'}
+                result['text'] = self.inbox.popleft().decode()
+            else:
+                result.update(age_s=age, online=age is not None and age < 45)
+                if op == 'status':
+                    result.update(inbox=len(self.inbox), outbox=len(self.outbox))
+                elif op == 'device.info':
+                    result.update(width=self.width, height=self.height)
+                else:
+                    result.update(level=self.battery, charging=self.charging)
+                if op != 'status' and (not result['online'] or (op == 'battery.read' and self.battery is None)):
+                    result['status'] = 'unavailable'
+            return result
+
+    def unix(self, conn):
+        _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            return
+        deadline = time.monotonic() + 2
+        data = bytearray()
+        while len(data) < 1024:
+            b = read_exact(conn, 1, deadline)
+            if b == b'\n':
+                break
+            data.extend(b)
+        else:
+            return
+        cmd = json.loads(data)
+        if not isinstance(cmd, dict):
+            return
+        conn.settimeout(2)
+        conn.sendall(json.dumps(self.command(cmd), ensure_ascii=False).encode() + b'\n')
+
+
+def listen(listener, handler, limit):
+    slots = threading.BoundedSemaphore(limit)
+
+    def worker(conn):
+        try:
+            with conn:
+                handler(conn)
+        except (OSError, EOFError, InvalidTag, ValueError, RecursionError):
+            pass
+        finally:
+            slots.release()
+
+    while True:
+        conn, _ = listener.accept()
+        if not slots.acquire(blocking=False):
+            conn.close()
+            continue
+        threading.Thread(target=worker, args=(conn,), daemon=True).start()
+
+
+def serve():
+    os.umask(0o077)
+    address, key = configuration()
+    service = Service(key)
+    path = socket_path()
+    with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as local:
+        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        tcp.bind((address, PORT))
+        tcp.listen(8)
+        if path.exists():
+            if not stat.S_ISSOCK(path.lstat().st_mode):
+                raise ValueError('unexpected socket path')
+            path.unlink()
+        local.bind(str(path))
+        path.chmod(0o600)
+        local.listen(4)
+        threading.Thread(target=listen, args=(local, service.unix, 4), daemon=True).start()
+        listen(tcp, service.tcp, 8)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('op', choices=('serve',) + OPS)
+    parser.add_argument('text', nargs='?', help='session.send only, default reads one line from stdin')
+    parser.add_argument('--session', choices=['default'], default='default')
+    args = parser.parse_args()
+    if args.op != 'session.send' and args.text is not None:
+        parser.error('unexpected argument')
+    if args.op == 'serve':
+        serve()
+        return
+    cmd = {'op': args.op, 'session': args.session}
+    if args.op == 'session.send':
+        text = args.text if args.text is not None else sys.stdin.readline(130).rstrip('\n')
+        if not valid_text(text.encode()):
+            parser.error('expected 1-128 UTF-8 bytes without NUL')
+        cmd['text'] = text
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(4)
+        client.connect(str(socket_path()))
+        client.sendall(json.dumps(cmd, ensure_ascii=False).encode() + b'\n')
+        result = json.loads(client.makefile('rb').readline(2048))
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result['status'] in ('ok', 'empty') else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError):
+        sys.exit('metalio: check configuration, runtime socket and service state')

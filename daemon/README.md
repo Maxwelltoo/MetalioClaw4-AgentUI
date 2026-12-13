@@ -1,0 +1,81 @@
+# Metalio 单设备服务
+
+面向 Linux、Python 3.11 和系统 `cryptography`。只绑定指定的本机 RFC1918 地址，使用 TCP 18793。只需一个 `default` 会话。守护进程不记录消息、样本、密钥或请求日志。用户服务丢弃标准输出和错误，systemd 自身仍会记录进程起停。
+
+## 安装与设备配对
+
+在仓库根用安装了 pyserial 的 Python 运行。要求已有 SSH 登录，IPv4 直连 NAS，插入唯一一台启用 USB 配对的 P4。安装脚本在 NAS 生成密钥并创建 `~/.local/bin/metalio`，拒绝覆盖既有安装。配对经 SSH 和 USB 传递，不写入桌面。开发临时密钥与常驻链路独立。板端 NVS 持久化不代表已启用 Flash 加密。
+
+```sh
+python terminal/tools/link_setup.py install user@host
+python terminal/tools/link_setup.py pair user@host
+```
+
+退出桌面工具后即可正常使用。NAS 地址应固定，若变动需更新服务配置、重启并重新配对。停用时在 NAS 执行 `systemctl --user disable --now metalio.service`，接入 USB 后在桌面执行 `python terminal/tools/link_setup.py forget` 清除板端配置。丢失设备时停用服务并更换密钥后再启用。
+
+## Lua 约定
+
+```lua
+local t = require('terminal')
+t.subscribe('nas.status')
+t.request('nas.status', function(sample, err) end)
+-- 每次只能有一条在途请求，后续调用应放在回调内或下一轮事件中。
+-- t.request('rpc.system.uptime', function(result, err) end) -- result.seconds
+-- t.request('session.send', 'hello', function(result, err) end)
+-- t.request('session.recv', function(result, err) end) -- result.text
+```
+
+应用退出或替换自动撤销订阅。无订阅时每 15 秒只上报设备状态，息屏时暂停新请求。硬件数据来自最近的心跳。服务只接受受信任的单设备、单会话和固定操作，终端所有已获开发权限的脚本共享该身份。清单未实施分应用授权，禁止加载不可信脚本。无需启动桌面转发，避免旧的推送工具同时覆盖缓存。会话测试脚本 `terminal/tests/daemon_smoke.lua` 仅供空测试队列，先由 CLI 排队 `link-test`，脚本会回送运行时间，部署测试后恢复原应用。
+
+## 运行约定
+
+将 `metalio.py` 与仓库 `terminal/apps/nas-monitor/collect.py` 放入 `~/.local/lib/metalio/`，将 `metalio.service` 放入 `~/.config/systemd/user/`。服务用户需可直接读取指标。采集器无法访问 Docker 或 systemd 时，相应字段按缺失处理。
+
+在权限 0700 的 `~/.config/metalio/` 下准备以下内容。
+
+- `key` 是设备持有的同一份随机 32 字节原始密钥，无换行，当前用户所有，权限 0600。禁止提交到仓库。
+- `address` 是本机用于监听的私网 IPv4 文本，不附端口。密钥或地址变更后重启服务。
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now metalio.service
+systemctl --user is-active metalio.service
+```
+
+用户管理器必须处于运行状态。无登录常驻取决于主机的 linger 设置。手动前台运行使用 `/usr/bin/python3 ~/.local/lib/metalio/metalio.py serve`。同一时间仅运行一个实例。
+
+## 同用户 CLI
+
+```sh
+metalio() { /usr/bin/python3 "$HOME/.local/lib/metalio/metalio.py" "$@"; }
+metalio status
+metalio device.info
+metalio battery.read
+metalio session.recv
+metalio session.send '收到'
+metalio session.send  # 从标准输入读一行，避免把正文放入进程参数
+```
+
+输出为单行 JSON。`status` 含 `online`、`age_s`、`inbox`、`outbox`。45 秒没有有效请求即离线。`device.info` 返回 `width`、`height`，`battery.read` 返回 `level`、`charging`。离线读取会标为 `unavailable`，数据可能是最后一次上报。`session.recv` 取出设备消息，空队列返回 `empty`。`session.send` 排队等待设备轮询。默认 `--session default`。`ok` 和 `empty` 退出码为 0，其他状态非零。内容仅驻留内存，两个 FIFO 各 16 条，每条 1 至 128 UTF-8 字节且不含 NUL。重启会清空。取出即消费，无送达确认，断线时消息可能丢失，发送重试可能重复。
+
+Unix socket 位于 `$XDG_RUNTIME_DIR/metalio/control.sock`，未设置环境变量时使用 `/run/user/$UID/metalio/control.sock`。目录 0700、socket 0600，服务用 `SO_PEERCRED` 校验 UID。每次连接接受一行不超过 1024 字节的 JSON，字段 `op`、可选 `session` 和发送用 `text`。
+
+## 固定帧 v1
+
+每连接一次请求。服务端先发 16 字节随机 challenge。请求和响应各含 12 字节新随机 nonce、144 字节 AES-256-GCM 密文及 16 字节 tag。请求 AAD 是 challenge，响应 AAD 为 challenge 拼接请求 nonce。认证失败断开，认证通过但格式错误返回 denied。所有多字节整数均大端，未用字节必须填零。
+
+请求头为 `BBBBHHB`，依次是版本 1、操作码、电量百分比或 255、充电标志、宽、高、长度。响应头 `BBBB` 表示版本、操作码、状态、长度。状态依次为 0 ok、1 unavailable、2 denied、3 empty、4 busy。
+
+| 操作码 | 请求正文 | 成功响应 |
+|---|---|---|
+| 0 | 空 | 空 |
+| 1 | 空 | 旧版 nas_feed 21 字节样本 |
+| 2 | 空 | Linux CLOCK_BOOTTIME 秒数 BE32 |
+| 3 | 短文本 | 空 |
+| 4 | 空 | CLI 排队的短文本 |
+
+仅操作码 1 触发采集。成功缓存 10 秒，故障退避 2 秒，并发采集返回 busy，首次请求最长等待采集约 9 秒。客户端建议读取超时至少 12 秒。最多 8 个 TCP 和 4 个本地并发请求，超限断开。设备无法指定命令、文件或采集参数。
+
+## 本地测试
+
+在此目录运行 `/usr/bin/python3 -B -m unittest -v` 和 `systemd-analyze --user verify ./metalio.service`。测试使用回环 TCP、测试用临时目录、私有 Unix socket、临时随机测试密钥和合成样本，不访问真实设备或采集真实主机数据。
