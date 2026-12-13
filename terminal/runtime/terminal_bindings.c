@@ -16,7 +16,8 @@ typedef struct {
     lv_timer_t *timer;
     unsigned head, queued, sequence;
     int events[MAX_EVENTS], request;
-    uint32_t requested_at;
+    uint32_t requested_at, last_tick, interval;
+    int periodic;
     const terminal_capability_t *provider;
     void *job;
     bool exit_requested, closing;
@@ -118,9 +119,24 @@ static void reply_snapshot(lua_State *L, terminal_snapshot_t data, const char *e
     }
     lua_call(L, 2, 0);
 }
+static int every(lua_State *L)
+{
+    lua_Integer ms = luaL_checkinteger(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (ms < 1000 || ms > 60000 || app.interval) return reject(L, "invalid timer");
+    lua_pushvalue(L, 2);
+    app.periodic = luaL_ref(L, LUA_REGISTRYINDEX);
+    app.last_tick = lv_tick_get();
+    app.interval = (uint32_t)ms;
+    return ok(L);
+}
+static bool periodic_due(void)
+{
+    return app.interval && lv_tick_elaps(app.last_tick) >= app.interval;
+}
 static int request_exit(lua_State *L) { app.exit_requested = true; return ok(L); }
 static const luaL_Reg terminal_api[] = {
-    {"request", request}, {"exit", request_exit}, {NULL, NULL}
+    {"every", every}, {"request", request}, {"exit", request_exit}, {NULL, NULL}
 };
 static int module(lua_State *L)
 {
@@ -151,6 +167,11 @@ static int dispatch(lua_State *L)
         lua_rawgeti(L, LUA_REGISTRYINDEX, app.events[app.head]);
         app.head = (app.head + 1) % MAX_EVENTS;
         --app.queued;
+        lua_call(L, 0, 0);
+    }
+    if (!app.exit_requested && periodic_due()) {
+        app.last_tick = lv_tick_get();
+        lua_rawgeti(L, LUA_REGISTRYINDEX, app.periodic);
         lua_call(L, 0, 0);
     }
     if (!app.exit_requested && due()) {
@@ -191,7 +212,7 @@ static bool invoke(lua_CFunction fn)
 static void tick(lv_timer_t *timer)
 {
     if (timer != app.timer || app.closing) return;
-    if (!app.exit_requested && (app.queued || due())) {
+    if (!app.exit_requested && (app.queued || due() || periodic_due())) {
         if (!invoke(dispatch)) app.exit_requested = true;
     }
     if (app.exit_requested) terminal_bindings_stop();

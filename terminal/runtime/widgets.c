@@ -158,7 +158,27 @@ static int on(lua_State *L)
     return 1;
 }
 
+static int set_style(lua_State *L)
+{
+    widget_t *w = check(L);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const char *keys[] = {"bg_color", "text_color", "bg_opa", "radius"};
+    for (int i = 0; i < 4; ++i) {
+        lua_getfield(L, 2, keys[i]);
+        if (!lua_isnil(L, -1)) {
+            lua_Integer v = luaL_checkinteger(L, -1);
+            if (v < 0 || v > (i < 2 ? 0xffffff : 255)) return luaL_error(L, "style range");
+            if (i == 0) lv_obj_set_style_bg_color(w->obj, lv_color_hex(v), 0);
+            if (i == 1) lv_obj_set_style_text_color(w->text ? w->text : w->obj, lv_color_hex(v), 0);
+            if (i == 2) lv_obj_set_style_bg_opa(w->obj, v, 0);
+            if (i == 3) lv_obj_set_style_radius(w->obj, v, 0);
+        }
+        lua_pop(L, 1);
+    }
+    return ok(L);
+}
 static const luaL_Reg methods[] = {
+    {"set_style", set_style},
     {"set_pos", set_pos}, {"set_size", set_size}, {"set_text", set_text},
     {"load", load_screen}, {"on", on}, {NULL, NULL}
 };

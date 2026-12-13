@@ -12,7 +12,7 @@ typedef struct {
     terminal_type_t type;
 } terminal_field_t;
 typedef struct {
-    terminal_field_t fields[8];
+    terminal_field_t fields[12];
     size_t count;
 } terminal_snapshot_t;
 // UI-thread hooks. begin returns a job owned by this session, or NULL if busy.
