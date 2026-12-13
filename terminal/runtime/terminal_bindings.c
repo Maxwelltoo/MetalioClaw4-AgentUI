@@ -17,6 +17,7 @@ typedef struct {
     unsigned head, queued, sequence;
     int events[MAX_EVENTS], request;
     uint32_t requested_at;
+    const terminal_capability_t *provider;
     bool exit_requested, closing;
     size_t used;
     const char *source;
@@ -56,14 +57,59 @@ static void enqueue(int ref)
 }
 static void on_delete(void) { app.exit_requested = true; }
 static int ok(lua_State *L) { lua_pushboolean(L, 1); return 1; }
+static int reject(lua_State *L, const char *reason)
+{
+    lua_pushboolean(L, 0);
+    lua_pushstring(L, reason);
+    return 2;
+}
 static int request(lua_State *L)
 {
-    luaL_checktype(L, 1, LUA_TFUNCTION);
-    if (!app.host.reply || app.exit_requested || app.request != LUA_NOREF) { lua_pushboolean(L, 0); return 1; }
-    lua_pushvalue(L, 1);
+    const terminal_capability_t *provider = NULL;
+    int callback = lua_isfunction(L, 1) ? 1 : 2;
+    luaL_checktype(L, callback, LUA_TFUNCTION);
+    if (app.exit_requested || app.request != LUA_NOREF) return reject(L, "busy");
+    if (callback == 2) {
+        size_t len;
+        const char *name = luaL_checklstring(L, 1, &len);
+        for (size_t i = 0; i < app.host.count; ++i) {
+            const terminal_capability_t *entry = &app.host.capabilities[i];
+            if (entry->read && strlen(entry->name) == len && !memcmp(entry->name, name, len)) {
+                provider = entry;
+                break;
+            }
+        }
+        if (!provider) return reject(L, "unsupported");
+    } else if (!app.host.reply) return reject(L, "unsupported");
+    lua_pushvalue(L, callback);
     app.request = luaL_ref(L, LUA_REGISTRYINDEX);
+    app.provider = provider;
     app.requested_at = lv_tick_get();
     return ok(L);
+}
+static bool due(void)
+{
+    return app.request != LUA_NOREF && lv_tick_elaps(app.requested_at) >= (app.provider ? 1U : 250U);
+}
+static void reply_snapshot(lua_State *L, const terminal_capability_t *provider)
+{
+    terminal_snapshot_t data = {0};
+    const char *error = provider->read(&data);
+    if (data.count > sizeof(data.fields) / sizeof(data.fields[0])) error = "overflow";
+    if (error) {
+        lua_pushnil(L);
+        lua_pushstring(L, error);
+    } else {
+        lua_createtable(L, 0, (int)data.count);
+        for (size_t i = 0; i < data.count; ++i) {
+            const terminal_field_t *field = &data.fields[i];
+            if (field->type == TERMINAL_BOOLEAN) lua_pushboolean(L, field->value != 0);
+            else lua_pushinteger(L, field->value);
+            lua_setfield(L, -2, field->key);
+        }
+        lua_pushnil(L);
+    }
+    lua_call(L, 2, 0);
 }
 static int request_exit(lua_State *L) { app.exit_requested = true; return ok(L); }
 static const luaL_Reg terminal_api[] = {
@@ -100,12 +146,17 @@ static int dispatch(lua_State *L)
         --app.queued;
         lua_call(L, 0, 0);
     }
-    if (!app.exit_requested && app.request != LUA_NOREF && lv_tick_elaps(app.requested_at) >= 250) {
+    if (!app.exit_requested && due()) {
         lua_rawgeti(L, LUA_REGISTRYINDEX, app.request);
         luaL_unref(L, LUA_REGISTRYINDEX, app.request);
         app.request = LUA_NOREF;
-        lua_pushstring(L, app.host.reply(app.sequence++));
-        lua_call(L, 1, 0);
+        const terminal_capability_t *provider = app.provider;
+        app.provider = NULL;
+        if (provider) reply_snapshot(L, provider);
+        else {
+            lua_pushstring(L, app.host.reply(app.sequence++));
+            lua_call(L, 1, 0);
+        }
     }
     return 0;
 }
@@ -124,7 +175,7 @@ static bool invoke(lua_CFunction fn)
 static void tick(lv_timer_t *timer)
 {
     if (timer != app.timer || app.closing) return;
-    if (!app.exit_requested && (app.queued || (app.request != LUA_NOREF && lv_tick_elaps(app.requested_at) >= 250))) {
+    if (!app.exit_requested && (app.queued || due())) {
         if (!invoke(dispatch)) app.exit_requested = true;
     }
     if (app.exit_requested) terminal_bindings_stop();

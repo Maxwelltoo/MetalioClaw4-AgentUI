@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "lvgl.h"
+#include "capabilities.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,7 +15,9 @@ extern "C" {
  * nonblocking and return a string valid until the next call. */
 typedef struct {
     void *(*resize)(void *, size_t);
-    const char *(*reply)(unsigned sequence);
+    const char *(*reply)(unsigned sequence); // Legacy demo only
+    const terminal_capability_t *capabilities; // Borrowed until stop
+    size_t count;
 } terminal_host_t;
 
 /* Single instance. Call all functions on the host LVGL thread, outside Lua
