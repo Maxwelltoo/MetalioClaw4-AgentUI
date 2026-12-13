@@ -1,0 +1,18 @@
+{
+  "summary": "示例服务",
+  "rows": [
+    {
+      "kind": "text",
+      "label": "本地测试"
+    },
+    {
+      "kind": "card",
+      "label": "已运行 12 小时"
+    },
+    {
+      "kind": "refresh",
+      "label": "刷新"
+    }
+  ],
+  "fallback": false
+}

@@ -77,7 +77,7 @@ try {
  await capture('tasks');
  assert.notEqual(frames.resources,frames.tasks);
  await click(590,624);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
- for(const slug of ['today','magpie']) {
+ for(const slug of ['today','magpie','cards']) {
    const path=`../apps/${slug}/main.lua`;
    await page.evaluate(({bytes,host})=>{
      espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
@@ -89,7 +89,7 @@ try {
        await click(x,630);await capture(suffix);assert.notEqual(frames[slug],frames[suffix]);
      }
    } else {
-     await click(180,630);await page.waitForFunction(()=>document.querySelector('#log').value.split('DATA_SIMULATED data.today').length>=3);
+     await click(180,slug==='cards'?410:630);await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug);
    }
    await click(610,630);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  }
