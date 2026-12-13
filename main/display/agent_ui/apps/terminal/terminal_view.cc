@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include "terminal_bindings.h"
+#include "terminal_host/snapshots.h"
 #include "agent_ui/core/fonts.h"
 #include "agent_ui/core/navigation.h"
 #include "esp_log.h"
@@ -57,7 +57,7 @@ const char* DemoReply(unsigned sequence) {
 }
 
 bool Start(const Script& script) {
-    static const terminal_host_t host = {
+    terminal_host_t host = {
 #ifdef METALIO_COMPACT
         [](void* ptr, size_t bytes) -> void* {
             if (!bytes) { heap_caps_free(ptr); return nullptr; }
@@ -66,8 +66,9 @@ bool Start(const Script& script) {
 #else
         nullptr,
 #endif
-        DemoReply,
+        DemoReply, nullptr, 0,
     };
+    terminal::RegisterSnapshots(host);
     if (!owner) return false;
     const char* src = script.data ? script.data : reinterpret_cast<const char*>(script_start);
     size_t size = script.data ? script.len : static_cast<size_t>(script_end - script_start);

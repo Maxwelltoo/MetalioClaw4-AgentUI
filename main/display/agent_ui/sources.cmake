@@ -3,6 +3,7 @@
 set(AGENT_UI_SOURCES
     "display/agent_ui/agent_ui_runtime.cc"
     "display/agent_ui/apps/terminal/terminal_view.cc"
+    "terminal_host/snapshots.cc"
     "${PROJECT_DIR}/terminal/runtime/terminal_bindings.c"
     "${PROJECT_DIR}/terminal/runtime/widgets.c"
     "display/agent_ui/core/app_shell.cc"
