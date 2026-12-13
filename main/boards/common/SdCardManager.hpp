@@ -77,7 +77,7 @@ public:
         raw_owned_ = false;  // card 由 fatfs 拥有，Unmount 时 free
         mounted_ = true;
         ESP_LOGI(kTag, "SD card mounted successfully");
-        LogRootListing();
+        // Do not enumerate the user's files on the serial console.
         return true;
     }
 

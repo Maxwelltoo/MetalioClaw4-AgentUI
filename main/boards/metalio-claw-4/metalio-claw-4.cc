@@ -934,7 +934,7 @@ public:
         }
         // SD 卡的 LDO（chan 4）在 InitializeSDWIFIPower() 里已经打开，这里
         // 直接挂载，进入 Files App 时可立即读取，不需要再次 mount。
-#if !defined(METALIO_M1_OFFLINE) && !defined(METALIO_M2)
+#if !defined(METALIO_M1_OFFLINE)
         InitializeSdCard();
 #endif
         // InitializeNoLCD();
