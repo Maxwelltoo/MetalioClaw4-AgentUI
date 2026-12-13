@@ -118,8 +118,8 @@ class Service:
     def device(self, request):
         version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
         payload = request[9:9+size]
-        if (version != 1 or op > 5 or (level > 100 and level != 255) or charging > 1 or
-                size > 128 or any(request[9+size:]) or (op not in (3,5) and size)):
+        if (version != 1 or op > 6 or (level > 100 and level != 255) or charging > 1 or
+                size > 128 or any(request[9+size:]) or (op not in (3,5,6) and size)):
             return DENIED, b''
         if op == 5 and payload not in self.sources:
             return DENIED, b''
@@ -140,6 +140,9 @@ class Service:
                 self.inbox.append(payload)
             if op == 4:
                 return (OK, self.outbox.popleft()) if self.outbox else (EMPTY, b'')
+        if op == 6:
+            from inbox import device
+            return device(payload)
         if op == 5:
             source = self.sources.get(payload)
             return source.get() if source else (DENIED, b'')
@@ -157,8 +160,8 @@ class Service:
         nonce = packet[:12]
         request = self.cipher.decrypt(nonce, packet[12:], challenge)
         status, payload = self.device(request)
-        if request[1] == 5:
-            response = (struct.pack('!BBBH', 1, 5, status, len(payload)) + payload).ljust(3077, b'\x00')
+        if request[1] in (5,6):
+            response = (struct.pack('!BBBH', 1, request[1], status, len(payload)) + payload).ljust(3077, b'\x00')
         else:
             response = (bytes((1, request[1], status, len(payload))) + payload).ljust(144, b'\x00')
         reply_nonce = secrets.token_bytes(12)

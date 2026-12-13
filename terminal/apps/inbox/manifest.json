@@ -1,0 +1,1 @@
+{"id":"io.metalio.inbox","version":"0.1.0","name":"收件箱","entry":"main.lua","capabilities":["agent.inbox"]}

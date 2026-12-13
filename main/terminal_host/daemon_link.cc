@@ -107,23 +107,23 @@ struct Connection {
         if (psa_aead_encrypt(link.key, PSA_ALG_GCM, wire, 12, aad, 16, req, sizeof(req), wire+12, 160, &n) != PSA_SUCCESS || n != 160) return false;
         if (!Transfer(wire, sizeof(wire), true)) return false;
         // Only a metric request can start a bounded, cold Linux collector.
-        if (op == 1 || op == 5) {
+        if (op == 1 || op >= 5) {
             timeout = {15, 0};
             if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return false;
         }
         // Only this worker uses the two fixed PSRAM buffers.
         static EXT_RAM_BSS_ATTR uint8_t packet[3077+28];
-        size_t size = op == 5 ? 3077 : 144;
+        size_t size = op >= 5 ? 3077 : 144;
         if (!Transfer(packet, size+28)) return false;
         return psa_aead_decrypt(link.key, PSA_ALG_GCM, packet, 12, aad, sizeof(aad), packet+12, size+16, data, size, &n) == PSA_SUCCESS &&
-               n == size && data[0] == 1 && data[1] == op && data[2] <= 4 && (op == 5 || data[3] <= 128);
+               n == size && data[0] == 1 && data[1] == op && data[2] <= 4 && (op >= 5 || data[3] <= 128);
     }
 };
 void Complete(Job& job, const uint8_t* data) {
     static constexpr const char* errors[] = {nullptr, "unavailable", "denied", "empty", "busy"};
     job.error = errors[data[2]];
     if (job.error) return;
-    if (job.op == 5) {
+    if (job.op >= 5) {
         job.parsed = terminal_parse_object(reinterpret_cast<const char*>(data+5), data[3]*256 + data[4]);
         job.result.object = job.parsed;
         if (!job.parsed) job.error = "invalid_reply";
@@ -180,7 +180,8 @@ bool Subscribe(const char* name, bool enabled) {
 void* Begin(const char* name, const char* text, size_t len) {
     if (!worker || len > 128 || (len && !text)) return nullptr;
     int op = !strcmp(name, "rpc.system.uptime") ? 2 : !strcmp(name, "session.send") ? 3 : !strcmp(name, "session.recv") ? 4 : 0;
-    if (!strncmp(name, "data.", 5)) {
+    if (!strcmp(name, "agent.inbox") && len) op = 6;
+    else if (!strncmp(name, "data.", 5)) {
         op = 5;
         text = name+5;
         len = strlen(text);
@@ -190,7 +191,7 @@ void* Begin(const char* name, const char* text, size_t len) {
     if (!job) return nullptr;
     job->op = op;
     job->len = len;
-    job->deadline = esp_timer_get_time() + (op == 5 ? 17000000 : 4500000);
+    job->deadline = esp_timer_get_time() + (op >= 5 ? 17000000 : 4500000);
     if (len) memcpy(job->message, text, len);
     Job* empty = nullptr;
     if (!pending.compare_exchange_strong(empty, job)) { delete job; return nullptr; }

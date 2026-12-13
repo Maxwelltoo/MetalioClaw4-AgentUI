@@ -64,7 +64,7 @@ const char* DemoReply(unsigned sequence) {
     return (sequence & 1) ? "NAS CPU  54%" : "NAS CPU  37%";
 }
 
-bool Start(const Script& script) {
+bool Start(const Script& script, bool inbox=false) {
     terminal_host_t host = {
 #ifdef METALIO_COMPACT
         [](void* ptr, size_t bytes) -> void* {
@@ -77,6 +77,7 @@ bool Start(const Script& script) {
         DemoReply, nullptr, 0,
     };
     terminal::RegisterSnapshots(host);
+    host.inbox=inbox;
     if (!owner) return false;
     const char* src = script.data ? script.data : reinterpret_cast<const char*>(script_start);
     size_t size = script.data ? script.len : static_cast<size_t>(script_end - script_start);
@@ -267,7 +268,7 @@ void CheckExit(lv_timer_t*) {
             auto* entry=static_cast<catalog::Entry*>(heap_caps_malloc(sizeof(catalog::Entry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
             if (entry && catalog::Copy(id,*entry)) {
                 Script selected{entry->script,strlen(entry->script)};
-                ok=Start(selected);
+                ok=Start(selected,!strcmp(entry->id,"io.metalio.inbox"));
             }
             free(entry);
         }

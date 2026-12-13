@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from acp_client import Client
+from inbox import route, device
 
 FAKE='''
 import sys,json
@@ -58,6 +59,19 @@ class ACP(unittest.IsolatedAsyncioTestCase):
         await c.stop();await c.restore(a)
         self.assertFalse(c.prompt(a,'one','A'))
         self.assertEqual(len(c.history(a)),2)
+
+    async def test_inbox(self):
+        c=self.c
+        ref=(await route(c,'cli new -'))['ref']
+        self.assertEqual((await route(c,'list 0'))['rows'][0]['ref'],ref)
+        self.assertEqual(device(b'cli new -'),(2,b''))
+        await route(c,'cli prompt '+ref+' unique1 demo')
+        token=await self.wait(ref)
+        self.assertTrue((await route(c,'view '+ref))['allow'])
+        await route(c,'allow_once '+ref+' '+token)
+        await c.tasks[ref]
+        self.assertEqual((await route(c,'view '+ref))['state'],'end_turn')
+        with self.assertRaises(ValueError): await route(c,'allow_once '+ref+' '+token)
 
     async def test_timeout(self):
         c=self.c;c.ttl=.1;ref=await c.new();c.prompt(ref,'test','X')

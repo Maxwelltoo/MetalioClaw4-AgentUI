@@ -1,0 +1,110 @@
+"""Local ACP host. Start explicitly with `inbox.py serve` in a separate user unit."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import struct
+import sys
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from acp_client import Client
+
+
+def address():
+    return str(Path(os.environ['XDG_RUNTIME_DIR'])/'metalio-inbox.sock')
+
+
+def exchange(data):
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(12)
+        peer.connect(address())
+        peer.sendall(data+b'\n')
+        with peer.makefile('rb') as stream:
+            raw=stream.readline(3074)
+            if not raw.endswith(b'\n') or len(raw)>3073: raise ValueError('frame')
+            return raw[:-1]
+
+
+def device(data):
+    if not data or b'\n' in data or data.startswith(b'cli '): return 2,b''
+    try:
+        raw=exchange(data)
+        return (0,raw) if raw else (2,b'')
+    except (OSError,ValueError): return 1,b''
+
+
+def view(c,ref):
+    row=c.session(ref)
+    logs=c.db.execute('SELECT kind,body FROM events WHERE ref=? ORDER BY seq DESC LIMIT 32',(ref,)).fetchall()
+    text=''.join(('\n' if r['kind']!='agent' else '')+r['body'] for r in reversed(logs)).strip()
+    out=dict(ref=ref,state=row['state'],text=text[-145:] or '等待消息',profile=c.profile)
+    if ref in c.permissions:
+        req=c.permissions[ref]
+        out.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64)
+    return out
+
+
+async def route(c,line):
+    if line.startswith('cli '):
+        _,cmd,arg=line.split(' ',2)
+        if cmd=='new': return view(c,await c.new())
+        if cmd=='prompt':
+            ref,op,text=arg.split(' ',2)
+            c.prompt(ref,text,op)
+            return view(c,ref)
+        raise ValueError('command')
+    args=line.split(' ')
+    if args[0]=='list' and len(args)==2 and args[1].isdigit():
+        rows=c.rows();start=int(args[1])*4
+        return dict(profile=c.profile,more=len(rows)>start+4,rows=[dict(ref=r['ref'],state=r['state']) for r in rows[start:start+4]])
+    if len(args)==2 and args[0]=='view': return view(c,args[1])
+    if len(args)==2 and args[0]=='cancel': c.cancel(args[1])
+    elif len(args)==3 and args[0] in ('allow_once','cancel_permission'):
+        c.decide(args[1],args[2],'allow_once' if args[0]=='allow_once' else 'cancel')
+    else: raise ValueError('command')
+    return view(c,args[1])
+
+
+async def handle(c,reader,writer):
+    try:
+        peer=writer.get_extra_info('socket')
+        if struct.unpack('3i',peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=os.getuid(): return
+        line=await asyncio.wait_for(reader.readuntil(b'\n'),2)
+        obj=await route(c,line[:-1].decode())
+        writer.write(json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()+b'\n')
+        await writer.drain()
+    except Exception:
+        writer.write(b'\n')
+    finally: writer.close()
+
+
+async def serve():
+    import fcntl
+    os.umask(0o077)
+    root=Path.home()/'.local/share/metalio-acp'
+    lock=(root/'host.lock').open('a')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    env=dict(HOME=str(root),CODEX_HOME=str(root/'codex'),LANG='C.UTF-8',PATH=f"{root}/adapter/node_modules/.bin:{Path.home()}/.local/bin:/usr/bin:/bin")
+    c=Client(root/'state.db',['codex-acp'],root/'work',env)
+    path=Path(address())
+    if path.is_socket(): path.unlink()
+    server=await asyncio.start_unix_server(lambda r,w:handle(c,r,w),path=path,limit=8192)
+    try:
+        async with server: await server.serve_forever()
+    finally: await c.stop()
+
+
+if __name__=='__main__':
+    args=sys.argv[1:]
+    if args==['serve']: asyncio.run(serve())
+    else:
+        if args==['new']: args=['cli','new','-']
+        elif args and args[0]=='prompt' and len(args)==4: args=['cli',*args]
+        elif args==['list']: args.append('0')
+        data=' '.join(args).encode()
+        if not data or b'\n' in data: raise SystemExit('invalid input')
+        result=exchange(data)
+        if not result: raise SystemExit('request denied or unavailable')
+        print(result.decode())

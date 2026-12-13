@@ -19,6 +19,7 @@ typedef struct {
     const terminal_capability_t *capabilities; // Borrowed until stop
     size_t count;
     const terminal_remote_t *remote; // Optional, borrowed until stop
+    bool inbox; // Only the trusted Inbox package may submit decisions.
 } terminal_host_t;
 
 /* Single instance. Call all functions on the host LVGL thread, outside Lua
