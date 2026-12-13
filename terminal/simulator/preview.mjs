@@ -23,7 +23,7 @@ const server=createServer((req,res)=>{
  if(![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host)){res.writeHead(403).end();return;}
  try{
   const url=req.url==='/'?'/esp_claw_sim.html':req.url;
-  const script={'/main.lua':'../examples/nas/main.lua','/host.lua':'host.lua'}[url];
+  const script={'/main.lua':process.argv[2] || '../examples/nas/main.lua','/host.lua':'host.lua'}[url];
   if(script){res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8'}).end(readFileSync(script));return;}
   const ext=/^\/esp_claw_sim\.(html|js|wasm|data)$/.exec(url)?.[1];
   if(!ext){res.writeHead(404).end();return;}

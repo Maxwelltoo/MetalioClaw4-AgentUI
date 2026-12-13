@@ -10,9 +10,11 @@ lv.init = function(...)
 end
 local pending, exiting, count = nil, false, 0
 package.loaded.terminal = {
-    request = function(callback)
-        if pending or exiting then return false end
-        pending = {callback=callback, due=system.millis()+250}
+    request = function(name, callback)
+        if type(name) == 'function' then callback, name = name, nil end
+        if pending or exiting then return false, 'busy' end
+        if name and name ~= 'battery.read' then return false, 'unsupported' end
+        pending = {name=name, callback=callback, due=system.millis()+250}
         return true
     end,
     exit = function() exiting=true; pending=nil; return true end
@@ -21,10 +23,16 @@ dofile('/app/main.lua')
 while not exiting do
     lv.process_events(15)
     if pending and system.millis() >= pending.due then
-        local callback = pending.callback
+        local callback, name = pending.callback, pending.name
         pending = nil
+        if name == 'battery.read' then
+            callback({level=73, charging=false, external_power=false, voltage_mv=3990,
+                      current_ma=-250, age_ms=0, simulated=true}, nil)
+            print('BATTERY_SIMULATED')
+        else
         count = count+1
         callback(count % 2 == 1 and 'NAS CPU  37%' or 'NAS CPU  54%')
+        end
     end
 end
 lv.deinit()

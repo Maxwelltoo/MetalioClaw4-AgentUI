@@ -52,6 +52,14 @@ try {
    assert.equal(log.filter(l=>l.includes('M1_REPLY')).length,i===0?2:0);runs.push(log);
  }
  assert.equal(frames.initial0,frames.initial1,'second launch differs from first');
+ await page.evaluate(bytes=>{
+   espClawSim.mountBytes('/app/main.lua',bytes);
+   window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
+ },Array.from(readFileSync('../examples/battery/main.lua')));
+ await wait('BATTERY_SIMULATED');
+ await click(240,518);
+ await page.waitForFunction(()=>document.querySelector('#log').value.split('BATTERY_SIMULATED').length===3,null,{timeout:5000});
+ await click(552,518);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
 } catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}
