@@ -9,6 +9,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <mutex>
 
 #include <driver/sdmmc_host.h>
 #include <esp_err.h>
@@ -39,6 +40,7 @@ public:
     SdCardManager& operator=(const SdCardManager&) = delete;
 
     bool Mount() {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
         if (mounted_) {
             ESP_LOGD(kTag, "SD card already mounted");
             return true;
@@ -82,6 +84,7 @@ public:
     }
 
     void Unmount() {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
         if (!mounted_ || card_ == nullptr) {
             // 可能仅有 raw card
             ReleaseRawCard();
@@ -102,6 +105,7 @@ public:
     // 卸掉 VFS（若有），重新 sdmmc_card_init，供 TinyUSB MSC 使用。
     // 返回的 card 由本单例 raw_owned_ 管理，失败时已清理干净。
     sdmmc_card_t* InitRawCardForMsc() {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
         if (mounted_) {
             Unmount();
         } else {
@@ -174,6 +178,7 @@ public:
 
     // 释放 InitRawCardForMsc 占用的 host/card（不影响 VFS mounted 状态以外的路径）。
     void ReleaseRawCard() {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
         if (!raw_owned_ || card_ == nullptr) {
             if (!mounted_) {
                 card_ = nullptr;
@@ -190,22 +195,33 @@ public:
     }
 
     void NotifyExternalAppMount(sdmmc_card_t* card) {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
         card_ = card;
         // MSC APP 挂载后本机可读；card 仍由 MSC/raw 路径持有
         mounted_ = (card != nullptr);
     }
 
     void NotifyExportedToHost() {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
         mounted_ = false;
     }
 
     // MSC 失败回滚：释放 raw host，再走完整 VFS Mount。
     bool RemountVfsFromCard() {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
         if (mounted_ && !raw_owned_) {
             return true;
         }
         ReleaseRawCard();
         return Mount();
+    }
+
+    // Worker only. Keep VFS mounted throughout the FAT allocation-table scan.
+    // Never query a raw card owned by mass storage, including local MSC mode.
+    esp_err_t VolumeInfo(uint_least64_t& total, uint_least64_t& free_bytes) {
+        std::lock_guard<std::recursive_mutex> lock(mount_mutex_);
+        if (!mounted_ || raw_owned_ || !card_) return ESP_ERR_INVALID_STATE;
+        return esp_vfs_fat_info(kMountPoint, &total, &free_bytes);
     }
 
     bool IsMounted() const { return mounted_; }
@@ -218,6 +234,7 @@ public:
 
 private:
     SdCardManager() = default;
+    std::recursive_mutex mount_mutex_;
 
     static constexpr const char* kTag = "SdCardManager";
 
