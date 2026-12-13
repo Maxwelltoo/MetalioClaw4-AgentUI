@@ -1,4 +1,5 @@
 #include "terminal_view.h"
+#include "agent_ui/apps/standby/standby_view.h"
 #include "terminal_host/view_api.h"
 #include "esp_heap_caps.h"
 #include <cstdio>
@@ -262,7 +263,14 @@ void RunTerminalCommand(const char* op, const char* body, size_t len, int x, int
     pending.result = result;
     pending.done = done;
     if (!op) return Finish(false, "missing operation");
-    if (!strcmp(op, "status")) return Finish(true, Status());
+    if (!strcmp(op, "status")) {
+        // Navigation retains the underlying screen throughout standby.
+        if (StandbyView::IsScreenOff()) return Finish(true, "SCREEN_OFF");
+        if (StandbyView::IsActive()) {
+            return Finish(true, StandbyView::SliderHitTest() ? "LOCKED" : "LOCKED_HIT_MISS");
+        }
+        return Finish(true, Status());
+    }
     if (!strcmp(op, "snapshot")) return Snapshot();
     auto& nav = Navigation::Get();
     const bool closing = !strcmp(op, "close");

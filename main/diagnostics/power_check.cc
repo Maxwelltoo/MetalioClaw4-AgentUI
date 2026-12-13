@@ -55,7 +55,13 @@ bool VerifyFrame() {
     lv_obj_invalidate(screen);
     lv_refr_now(display);
     lv_display_remove_event_cb_with_user_data(display, Observe, &frame);
-    return frame.ready && PanelUp();
+    if (!frame.ready || !PanelUp()) return false;
+    // A valid frame can still have an invisible hit target above the thumb.
+    if (!StandbyView::SliderHitTest()) {
+        ESP_LOGE("BoardCheck", "wake slider hit test failed");
+        return false;
+    }
+    return true;
 }
 
 // Single flight. If a callback stalls, reject subsequent diagnostics until it
