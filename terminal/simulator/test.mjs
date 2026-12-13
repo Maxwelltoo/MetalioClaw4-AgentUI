@@ -65,6 +65,17 @@ try {
    await click(552,518);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  }
  assert.notEqual(frames.battery,frames.storage);
+ await page.evaluate(bytes=>{
+   espClawSim.mountBytes('/app/main.lua',bytes);
+   window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
+ },Array.from(readFileSync('../apps/nas-monitor/main.lua')));
+ await wait('NAS_SIMULATED');
+ await capture('resources');
+ await click(370,624);
+ await page.waitForFunction(()=>document.querySelector('#log').value.split('NAS_SIMULATED').length>=3,null,{timeout:5000});
+ await capture('tasks');
+ assert.notEqual(frames.resources,frames.tasks);
+ await click(590,624);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
 } catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}

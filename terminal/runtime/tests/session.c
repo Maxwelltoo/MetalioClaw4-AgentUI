@@ -43,6 +43,14 @@ static const char *device(terminal_snapshot_t *out) {
     out->fields[out->count++] = (terminal_field_t){"storage", 1, TERMINAL_BOOLEAN};
     return NULL;
 }
+static int nas_reads;
+static const char *nas(terminal_snapshot_t *out) {
+    if (++nas_reads == 1) return "offline";
+    if (nas_reads == 3) return "stale";
+    out->fields[out->count++] = (terminal_field_t){"age_s", 3, TERMINAL_INTEGER};
+    out->fields[out->count++] = (terminal_field_t){"cpu", 92, TERMINAL_INTEGER};
+    return NULL;
+}
 int main(int argc, char **argv) {
     lv_init();
     lv_display_t *d = lv_display_create(320, 240);
@@ -52,8 +60,8 @@ int main(int argc, char **argv) {
     lv_obj_t *parent = lv_screen_active();
     const terminal_async_t ops = {begin, poll_job, release};
     const terminal_capability_t providers[] = {{"battery.read", battery, NULL},
-        {"device.info", device, NULL}, {"storage.info", NULL, &ops}};
-    const terminal_host_t host = {resize, respond, providers, 3};
+        {"device.info", device, NULL}, {"storage.info", NULL, &ops}, {"nas.status", nas, NULL}};
+    const terminal_host_t host = {resize, respond, providers, 4};
     const char script[] = "local lv=require('lvgl');lv.init();local s=lv.create_screen();s:load();"
         "assert(require('terminal').request(function(v) assert(v=='host response') end))";
     for (int i = 0; i < 30; ++i) {
@@ -113,6 +121,13 @@ int main(int argc, char **argv) {
         fclose(file);
         CHECK(terminal_bindings_start(parent, source, len, &host, NULL, 0));
         for (int n = 0; n < 4; ++n) { lv_tick_inc(20); lv_timer_handler(); }
+        if (strstr(argv[i], "nas-monitor")) {
+            for (int n = 0; n < 3; ++n) {
+                lv_tick_inc(1050); lv_timer_handler();
+                lv_tick_inc(20); lv_timer_handler();
+            }
+            CHECK(nas_reads == 4);
+        }
         CHECK(terminal_bindings_alive());
         terminal_bindings_stop();
         CHECK(!blocks && !lv_obj_get_child_count(parent));
