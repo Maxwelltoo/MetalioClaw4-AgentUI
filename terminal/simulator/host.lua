@@ -13,7 +13,7 @@ package.loaded.terminal = {
     request = function(name, callback)
         if type(name) == 'function' then callback, name = name, nil end
         if pending or exiting then return false, 'busy' end
-        if name and name ~= 'battery.read' then return false, 'unsupported' end
+        if name and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' then return false, 'unsupported' end
         pending = {name=name, callback=callback, due=system.millis()+250}
         return true
     end,
@@ -29,9 +29,14 @@ while not exiting do
             callback({level=73, charging=false, external_power=false, voltage_mv=3990,
                       current_ma=-250, age_ms=0, simulated=true}, nil)
             print('BATTERY_SIMULATED')
+        elseif name == 'device.info' then
+            callback({width=720,height=720,battery=true,storage=true,simulated=true}, nil)
+        elseif name == 'storage.info' then
+            callback({total_kib=4000000,free_kib=3100000,simulated=true}, nil)
+            print('STORAGE_SIMULATED')
         else
-        count = count+1
-        callback(count % 2 == 1 and 'NAS CPU  37%' or 'NAS CPU  54%')
+            count = count+1
+            callback(count % 2 == 1 and 'NAS CPU  37%' or 'NAS CPU  54%')
         end
     end
 end
