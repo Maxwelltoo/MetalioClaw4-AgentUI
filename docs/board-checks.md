@@ -1,6 +1,6 @@
 # Metalio Claw 4 hardware checks
 
-Use an ESP-IDF 6.0.2 development environment and the tracked ESP32-P4 configuration. Run `idf.py -DMETALIO_M2=ON -DMETALIO_COMPACT=ON -DMETALIO_BOARD_CHECKS=ON build`. The last switch is off by default. CMake caches it, so explicitly set `-DMETALIO_BOARD_CHECKS=OFF` for subsequent normal builds. Use the installed partition layout. Do not flash the proposed layout as an application update.
+Use an ESP-IDF 6.0.2 development environment and the tracked ESP32-P4 configuration. Run `idf.py -DMETALIO_DEV_SERVER=ON -DMETALIO_COMPACT=ON -DMETALIO_BOARD_CHECKS=ON build`. The last switch is off by default. CMake caches it, so explicitly set `-DMETALIO_BOARD_CHECKS=OFF` for subsequent normal builds. Use the installed partition layout. Do not flash the proposed layout as an application update.
 
 Use one USB Serial/JTAG device, close other monitors, install `terminal/requirements.txt` and run `python tools/board/check_board.py storage` from the checkout. These tests use the local development USB console and do not require a network pairing key. Do not expose the diagnostic build on unattended hardware. Start on the unlocked home screen with other applications closed, a stable power source and no concurrent file activity. Run one command at a time. A successful test emits `end <name> ok=1`, except for cellular boot checks.
 

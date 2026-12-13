@@ -37,7 +37,7 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-#ifdef METALIO_M2
+#ifdef METALIO_DEV_SERVER
     {
         Settings wifi("network", true);
         int type = 0;

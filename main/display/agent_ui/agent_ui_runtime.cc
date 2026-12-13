@@ -132,10 +132,10 @@ void Runtime::OnBoardReady(Board& board) {
 void Runtime::Start() {
     bool expected = false;
     if (!start_started_.compare_exchange_strong(expected, true)) return;
-#if defined(METALIO_M1_OFFLINE) || defined(METALIO_M2)
+#if defined(METALIO_OFFLINE_SMOKE) || defined(METALIO_DEV_SERVER)
     BootView::SetReady();
     Navigation::Get().Start();
-#ifndef METALIO_M2
+#ifndef METALIO_DEV_SERVER
     StartTerminalSmokeTest();
 #endif
     return;

@@ -246,9 +246,18 @@ if(CONFIG_IDF_TARGET_ESP32)
                              )
 endif()
 
-option(METALIO_M2 "USB-paired WiFi developer service, no vendor provisioning" ON)
+# Old caches supply defaults only. Explicit new settings always take precedence.
+set(dev_default ON)
+set(smoke_default ON)
+if(DEFINED METALIO_M2)
+    set(dev_default "${METALIO_M2}")
+endif()
+if(DEFINED METALIO_M1_OFFLINE)
+    set(smoke_default "${METALIO_M1_OFFLINE}")
+endif()
+option(METALIO_DEV_SERVER "USB-paired WiFi developer service, no vendor provisioning" ${dev_default})
 option(METALIO_COMPACT "Compact bold fonts and Lua-only runtime in developer builds" ON)
-if(METALIO_COMPACT AND METALIO_M2)
+if(METALIO_COMPACT AND METALIO_DEV_SERVER)
     list(REMOVE_ITEM SOURCES "display/agent_ui/apps/external_apps/external_app_runtime.cc"
                              "display/agent_ui/apps/external_apps/external_app_symbols.cc")
     list(APPEND SOURCES "display/agent_ui/apps/external_apps/external_app_disabled.cc")
@@ -264,38 +273,38 @@ idf_component_register(SRCS ${SOURCES}
                     WHOLE_ARCHIVE
                     )
 
-option(METALIO_M1_OFFLINE "M1 bench mode: skip SD and provisioning, run UI smoke test" ON)
-if(METALIO_COMPACT AND METALIO_M2)
-    idf_build_get_property(m3_python PYTHON)
-    set(m3_tool "${PROJECT_DIR}/scripts/m3_subset.py")
-    file(GLOB_RECURSE m3_ui CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/display/agent_ui/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/display/agent_ui/*.h")
+option(METALIO_OFFLINE_SMOKE "Offline bench mode: skip SD and provisioning, run UI smoke test" ${smoke_default})
+if(METALIO_COMPACT AND METALIO_DEV_SERVER)
+    idf_build_get_property(subset_python PYTHON)
+    set(subset_tool "${PROJECT_DIR}/scripts/subset_fonts.py")
+    file(GLOB_RECURSE subset_ui CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/display/agent_ui/*.cc" "${CMAKE_CURRENT_SOURCE_DIR}/display/agent_ui/*.h")
     foreach(face large_bold_56 medium_bold_28 small_bold_18)
         set(src "${CMAKE_CURRENT_SOURCE_DIR}/display/font/font_agent_${face}.c")
         set(dst "${CMAKE_CURRENT_BINARY_DIR}/subset_${face}.c")
         # Use the same UI corpus for all three weights regardless of checkout path.
-        set(corpus ${m3_ui})
-        add_custom_command(OUTPUT "${dst}" COMMAND "${m3_python}" "${m3_tool}" "${src}" "${dst}" ${corpus}
-                           DEPENDS "${m3_tool}" "${src}" ${corpus} VERBATIM)
+        set(corpus ${subset_ui})
+        add_custom_command(OUTPUT "${dst}" COMMAND "${subset_python}" "${subset_tool}" "${src}" "${dst}" ${corpus}
+                           DEPENDS "${subset_tool}" "${src}" ${corpus} VERBATIM)
         target_sources(${COMPONENT_LIB} PRIVATE "${dst}")
     endforeach()
     set_property(SOURCE display/agent_ui/core/fonts.cc display/agent_ui/apps/terminal/terminal_view.cc APPEND PROPERTY COMPILE_DEFINITIONS METALIO_COMPACT=1)
 endif()
 option(METALIO_BOARD_CHECKS "Enable USB-only hardware tests" OFF)
-if(METALIO_M2 AND METALIO_BOARD_CHECKS)
+if(METALIO_DEV_SERVER AND METALIO_BOARD_CHECKS)
     target_sources(${COMPONENT_LIB} PRIVATE diagnostics/board_check.cc diagnostics/storage_check.cc diagnostics/power_check.cc diagnostics/media_check.cc)
     set_property(SOURCE main.cc application.cc terminal_host/pairing.cc
                  boards/common/uart_eth_modem.cc boards/common/nt26_board.cc
                  APPEND PROPERTY COMPILE_DEFINITIONS METALIO_BOARD_CHECKS=1)
 endif()
-if(METALIO_M2)
+if(METALIO_DEV_SERVER)
     target_sources(${COMPONENT_LIB} PRIVATE terminal_host/dev_server.cc terminal_host/pairing.cc)
     set_property(SOURCE main.cc application.cc boards/metalio-claw-4/metalio-claw-4.cc
         display/agent_ui/agent_ui_runtime.cc display/agent_ui/apps/terminal/terminal_view.cc
-        APPEND PROPERTY COMPILE_DEFINITIONS METALIO_M2=1)
-elseif(METALIO_M1_OFFLINE)
+        APPEND PROPERTY COMPILE_DEFINITIONS METALIO_DEV_SERVER=1)
+elseif(METALIO_OFFLINE_SMOKE)
     set_property(SOURCE application.cc boards/metalio-claw-4/metalio-claw-4.cc
         display/agent_ui/agent_ui_runtime.cc display/agent_ui/apps/terminal/terminal_view.cc
-        APPEND PROPERTY COMPILE_DEFINITIONS METALIO_M1_OFFLINE=1)
+        APPEND PROPERTY COMPILE_DEFINITIONS METALIO_OFFLINE_SMOKE=1)
 endif()
 
 # Managed dependencies are regenerated on a clean checkout. Validate and

@@ -1,5 +1,5 @@
 #include "application.h"
-#ifdef METALIO_M2
+#ifdef METALIO_DEV_SERVER
 #include "terminal_host/dev_server.h"
 #ifdef METALIO_BOARD_CHECKS
 #include "diagnostics/board_check.h"
@@ -832,7 +832,7 @@ void Application::Start() {
 //     }
 // #endif
 
-#ifdef METALIO_M2
+#ifdef METALIO_DEV_SERVER
 #ifdef METALIO_BOARD_CHECKS
     if (diagnostics::StartCellularBoot()) {
         SetDeviceState(kDeviceStateIdle);
@@ -842,7 +842,7 @@ void Application::Start() {
     agent_ui::StartDeveloperServer();
     SetDeviceState(kDeviceStateIdle);
     return;
-#elif defined(METALIO_M1_OFFLINE)
+#elif defined(METALIO_OFFLINE_SMOKE)
     ESP_LOGI(TAG, "M1_OFFLINE: skipping network and provisioning");
     SetDeviceState(kDeviceStateIdle);
     return;

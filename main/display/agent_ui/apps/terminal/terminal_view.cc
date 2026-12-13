@@ -79,7 +79,7 @@ bool Restore() {
     if (Start(active)) return true;
     if (!active.data) return false;
     active.Clear();
-#ifdef METALIO_M2
+#ifdef METALIO_DEV_SERVER
     InvalidateSavedScript();
 #endif
     terminal_bindings_stop();
@@ -229,7 +229,7 @@ void CheckExit(lv_timer_t*) {
         if (pending.phase != Phase::Idle) pending.callback_failed = true;
         if (active.data) {
             active.Clear();
-#ifdef METALIO_M2
+#ifdef METALIO_DEV_SERVER
             InvalidateSavedScript();
 #endif
             if (current && Restore()) return;
@@ -318,7 +318,7 @@ lv_obj_t* CreateTerminalView() {
     ESP_LOGI(tag, "M1_READY stack_free=%u", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
     return root;
 }
-#ifdef METALIO_M1_OFFLINE
+#ifdef METALIO_OFFLINE_SMOKE
 // Once per bench boot. Exercise actual LVGL click callbacks, not the touch controller.
 void StartTerminalSmokeTest() {
     static unsigned step = 0;
