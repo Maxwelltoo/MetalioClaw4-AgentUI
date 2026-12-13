@@ -1,4 +1,5 @@
 #include "dev_server.h"
+#include "catalog.h"
 #include "nas_snapshot.h"
 #include "esp_timer.h"
 #include "terminal_host/view_api.h"
@@ -92,20 +93,29 @@ void Serve(int fd) {
     uint32_t size;
     if (!s.Open(fd) || !Transfer(fd,&size,4,false)) return;
     size=ntohl(size);
-    if (size<21 || size>limit+21 || !Transfer(fd,wire,size,false)) return;
+    if (size<21 || size>catalog::kLimit+21 || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
-    if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,limit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas"};
-    if (plain[0]>=8) return;
+    if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer"};
+    if (plain[0]>=10) return;
     strcpy(op,names[plain[0]]); x=plain[1]*256+plain[2]; y=plain[3]*256+plain[4]; length=n-5;
-    if (plain[0] == 7) {
+    if (plain[0]==8) {
+        if (x || y) return;
+    } else if (length>limit) return;
+    else if (plain[0] == 7) {
         if (length != 21 || x || y) return;
     } else if ((plain[0]==3) != (length>0) || memchr(plain+5,0,length)) return;
     Invalidate();
     result={};
-    if (!UiDispatcher::Post(Dispatch)) return;
-    // Never reuse buffers until the LVGL owner has finished with them.
-    xSemaphoreTake(finished,portMAX_DELAY);
+    if (plain[0]==8) {
+        const char* err=catalog::Install(plain+5,length);
+        result.ok=!err;
+        strcpy(result.detail,err ? err : "installed");
+    } else {
+        if (!UiDispatcher::Post(Dispatch)) return;
+        // Never reuse buffers until the LVGL owner has finished with them.
+        xSemaphoreTake(finished,portMAX_DELAY);
+    }
     if (result.ok && (plain[0]==3 || plain[0]==6)) {
         if (invalid.load() || !Save(plain+5,length)) {
             result.ok=false; strcpy(result.detail,"not persisted");
@@ -126,7 +136,7 @@ void Serve(int fd) {
     free(result.rgb); result.rgb=nullptr;
 }
 void Server(void*) {
-    plain=static_cast<uint8_t*>(heap_caps_malloc(limit+5,MALLOC_CAP_SPIRAM));
+    plain=static_cast<uint8_t*>(heap_caps_malloc(catalog::kLimit+5,MALLOC_CAP_SPIRAM));
     wire=static_cast<uint8_t*>(heap_caps_malloc(chunk+20,MALLOC_CAP_SPIRAM));
     finished=xSemaphoreCreateBinary();
     boot_id=esp_random();
@@ -138,6 +148,7 @@ void Server(void*) {
         nvs_close(store);
         if (loaded && UiDispatcher::Post([](){SetInitialScript(reinterpret_cast<char*>(plain),length); Done();})) xSemaphoreTake(finished,portMAX_DELAY);
     }
+    catalog::Load();
     terminal::StartPairingWifi();
     sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(port);addr.sin_addr.s_addr=htonl(INADDR_ANY);
     int sock=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);

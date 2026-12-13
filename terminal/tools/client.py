@@ -5,7 +5,7 @@ from serial.tools.list_ports import comports
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
-OPS = ('status','open','close','deploy','click','snapshot','reset')
+OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer')
 
 
 def pair(key=None, timeout=12):
@@ -48,12 +48,12 @@ class Client:
         self.boot=None
 
     def call(self,op,body=b'',x=0,y=0, *,fail=False,truncate=False,wrong_key=False):
-        if len(body)>12288: raise ValueError('12 KiB limit')
+        if len(body)>(12392 if op=='install' else 12288): raise ValueError('12 KiB limit')
         start=time.monotonic()
         with socket.create_connection((self.ip,8792),timeout=10) as sock:
             nonce=exact(sock,11)
             cipher=AESGCM(secrets.token_bytes(32)) if wrong_key else self.cipher
-            msg=cipher.encrypt(nonce+b'\0',struct.pack('!BHH',(7 if op == 'nas' else OPS.index(op)),x,y)+body,None)
+            msg=cipher.encrypt(nonce+b'\0',struct.pack('!BHH',OPS.index(op),x,y)+body,None)
             sock.sendall(struct.pack('!I',len(msg))+(msg[:9] if truncate else msg))
             if truncate or wrong_key:
                 sock.shutdown(socket.SHUT_WR)

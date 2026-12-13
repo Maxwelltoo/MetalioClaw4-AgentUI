@@ -218,7 +218,11 @@ const std::array<AppDefinition, 6> kBuiltInApps = {{
     {ScreenId::Files, "03", "文件", "", false},
     {ScreenId::Camera, "04", "相机", "", false},
     {ScreenId::Settings, "05", "设置", "", false},
+    #ifdef METALIO_COMPACT
+    {ScreenId::Terminal, "06", "应用", "", false},
+#else
     {ScreenId::Terminal, "06", "NAS", "", false},
+#endif
 }};
 
 std::vector<AppDefinition> BuildAppDefinitions() {

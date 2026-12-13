@@ -1,4 +1,7 @@
 #include "terminal_view.h"
+#ifdef METALIO_DEV_SERVER
+#include "drawer.h"
+#endif
 #include "agent_ui/apps/standby/standby_view.h"
 #include "terminal_host/view_api.h"
 #include "esp_heap_caps.h"
@@ -52,6 +55,10 @@ struct Operation {
     bool callback_failed = false;
 };
 Operation pending;
+#ifdef METALIO_DEV_SERVER
+AppDrawer drawer;
+bool show_drawer = false;
+#endif
 
 const char* DemoReply(unsigned sequence) {
     return (sequence & 1) ? "NAS CPU  54%" : "NAS CPU  37%";
@@ -88,6 +95,13 @@ bool Restore() {
     return Start(active);
 }
 
+bool Present() {
+#ifdef METALIO_DEV_SERVER
+    if (drawer.Visible()) return true;
+#endif
+    return terminal_bindings_alive();
+}
+
 bool Visible() {
     return owner && Navigation::Get().current() == ScreenId::Terminal &&
            lv_screen_active() == owner && !lv_display_get_screen_prev(lv_obj_get_display(owner));
@@ -97,6 +111,9 @@ const char* Status() {
     if (!owner || Navigation::Get().current() != ScreenId::Terminal) {
         return Navigation::Get().current() == ScreenId::Home ? "HOME" : "OTHER";
     }
+#ifdef METALIO_DEV_SERVER
+    if (drawer.Visible()) return "DRAWER";
+#endif
     auto* page = lv_obj_get_child(owner, 0);
     if (!page || !terminal_bindings_alive()) return "STOPPED";
     for (uint32_t i = 0; i < lv_obj_get_child_count(page); ++i) {
@@ -160,7 +177,7 @@ void Poll(lv_timer_t*) {
             lv_obj_invalidate(owner);
             return;
         case Phase::Frame:
-            if (!Visible() || pending.target != owner || !terminal_bindings_alive()) return AbortFrame();
+            if (!Visible() || pending.target != owner || !Present()) return AbortFrame();
             if (!pending.ready) return;
             if (pending.replacing) {
                 active.Clear();
@@ -170,7 +187,7 @@ void Poll(lv_timer_t*) {
             return Finish(true, Status());
         case Phase::Click:
             if (age < 400) return;
-            if (owner && !terminal_bindings_alive()) return; // allow CheckExit to restore or navigate
+            if (owner && !Present()) return; // allow CheckExit to restore or navigate
             if (lv_display_get_screen_prev(lv_display_get_default())) return;
             return Finish(true, Status());
         case Phase::Closing:
@@ -200,7 +217,7 @@ void Snapshot() {
 }
 
 bool Click(int x, int y) {
-    if (!Visible() || !terminal_bindings_alive() || x < 0 || y < 0 || x >= 720 || y >= 720) return false;
+    if (!Visible() || !Present() || x < 0 || y < 0 || x >= 720 || y >= 720) return false;
     lv_obj_update_layout(owner);
     lv_point_t pt{x, y};
     auto* page = lv_obj_get_child(owner, 0);
@@ -216,6 +233,9 @@ bool Click(int x, int y) {
 }
 
 void Release() {
+#ifdef METALIO_DEV_SERVER
+    drawer.Reset();
+#endif
     if (monitor) lv_timer_delete(monitor);
     monitor = nullptr;
     owner = nullptr;
@@ -223,6 +243,38 @@ void Release() {
 }
 
 void CheckExit(lv_timer_t*) {
+#ifdef METALIO_DEV_SERVER
+    if (drawer.Active()) {
+        if (Navigation::Get().current()!=ScreenId::Terminal) return;
+        if (terminal_bindings_alive()) return;
+        if (!drawer.Visible()) {
+            bool failed=*terminal_bindings_error();
+            terminal_bindings_stop();
+            drawer.Show(owner,failed);
+            return;
+        }
+        int id=drawer.Take();
+        if (id<0) {
+            if (drawer.Changed()) drawer.Show(owner);
+            return;
+        }
+        if (id==9) { Navigation::Get().Back(); return; }
+        drawer.Focus(id);
+        drawer.Hide();
+        bool ok=false;
+        if (id==8) ok=Restore();
+        else {
+            auto* entry=static_cast<catalog::Entry*>(heap_caps_malloc(sizeof(catalog::Entry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+            if (entry && catalog::Copy(id,*entry)) {
+                Script selected{entry->script,strlen(entry->script)};
+                ok=Start(selected);
+            }
+            free(entry);
+        }
+        if (!ok) { terminal_bindings_stop(); drawer.Show(owner,true); }
+        return;
+    }
+#endif
     if (terminal_bindings_alive()) return;
     const bool current = Navigation::Get().current() == ScreenId::Terminal;
     if (pending.phase == Phase::Frame && pending.replacing && pending.target == owner) return;
@@ -271,16 +323,23 @@ void RunTerminalCommand(const char* op, const char* body, size_t len, int x, int
         }
         return Finish(true, Status());
     }
+    if (StandbyView::IsActive()) return Finish(false,"unlock first");
     if (!strcmp(op, "snapshot")) return Snapshot();
     auto& nav = Navigation::Get();
     const bool closing = !strcmp(op, "close");
     const bool clicking = !strcmp(op, "click");
     const bool deploy = !strcmp(op, "deploy");
     const bool reset = !strcmp(op, "reset");
-    if (!closing && !clicking && !deploy && !reset && strcmp(op, "open"))
+    const bool menu=!strcmp(op,"drawer");
+    if (!closing && !clicking && !deploy && !reset && !menu && strcmp(op, "open"))
         return Finish(false, "unknown operation");
     if (nav.current() != ScreenId::Terminal && nav.current() != ScreenId::Home)
         return Finish(false, "return home first");
+#ifdef METALIO_DEV_SERVER
+    if (drawer.Active() && !(closing || clicking || (menu && drawer.Visible()))) return Finish(false,"close drawer first");
+    if (menu && nav.current()!=ScreenId::Home && !drawer.Visible()) return Finish(false,"close app first");
+    show_drawer=menu;
+#endif
     if (deploy && !candidate.Copy(body, len)) return Finish(false, "invalid script or no PSRAM");
     pending.started = lv_tick_get();
     pending.timer = lv_timer_create(Poll, 20, nullptr);
@@ -318,6 +377,13 @@ lv_obj_t* CreateTerminalView() {
         return nullptr;
     }
     monitor = lv_timer_create(CheckExit, 50, nullptr);
+#ifdef METALIO_DEV_SERVER
+    if (monitor && (pending.phase==Phase::Idle || show_drawer)) {
+        show_drawer=false;
+        drawer.Show(owner);
+        return root;
+    }
+#endif
     if (!monitor || !Restore()) {
         ESP_LOGE(tag, "M1 startup failed");
         Release();
