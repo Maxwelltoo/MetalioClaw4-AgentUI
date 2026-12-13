@@ -258,7 +258,7 @@ if(METALIO_COMPACT AND METALIO_M2)
 endif()
 
 idf_component_register(SRCS ${SOURCES}
-                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} "${PROJECT_DIR}/terminal/m1-demo/main.lua"
+                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} "${PROJECT_DIR}/terminal/examples/nas/main.lua"
                     PRIV_INCLUDE_DIRS "${PROJECT_DIR}/terminal/runtime"
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     WHOLE_ARCHIVE

@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-const app=readFileSync('../m1-demo/main.lua'), host=readFileSync('host.lua','utf8');
+const app=readFileSync('../examples/nas/main.lua'), host=readFileSync('host.lua','utf8');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const types={html:'text/html; charset=utf-8',js:'text/javascript',wasm:'application/wasm',data:'application/octet-stream'};
 const server=createServer((req,res)=>{
@@ -26,8 +26,8 @@ try {
  const mounted=await page.evaluate(({bytes,host})=>{
    Module.FS.mkdirTree('/system/fonts');
    Module.FS.symlink('/fonts/fusion-pixel-12px.ttf','/system/fonts/fusion-pixel-12px.ttf');
-   espClawSim.mountBytes('/m1/main.lua',bytes);espClawSim.mountText('/m1/host.lua',host);
-   return Array.from(Module.FS.readFile('/m1/main.lua'));
+   espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
+   return Array.from(Module.FS.readFile('/app/main.lua'));
  },{bytes:Array.from(app),host});assert.equal(sha(Buffer.from(mounted)),sha(app));
  const wait=async text=>page.waitForFunction(t=>document.querySelector('#log').value.includes(t),text,{timeout:8000});
  async function click(x,y){const b=await canvas.boundingBox();await page.mouse.click(b.x+x*b.width/720,b.y+y*b.height/720,{delay:100});}
@@ -40,7 +40,7 @@ try {
  }
  const runs=[];
  for(let i=0;i<2;i++){
-   await page.evaluate(()=>{window.rc=undefined;espClawSim.runPath('/m1/host.lua',true).then(n=>window.rc=n)});
+   await page.evaluate(()=>{window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n)});
    await wait('M1_READY');
    const first=await capture(`initial${i}`);
    if(i===0){

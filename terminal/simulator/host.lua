@@ -17,7 +17,7 @@ package.loaded.terminal = {
     end,
     exit = function() exiting=true; pending=nil; return true end
 }
-dofile('/m1/main.lua')
+dofile('/app/main.lua')
 while not exiting do
     lv.process_events(15)
     if pending and system.millis() >= pending.due then

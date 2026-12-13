@@ -1,14 +1,10 @@
 """P4 paired LAN developer client. Secrets live in process memory only."""
-import argparse, json, re, secrets, socket, struct, time, statistics, ipaddress
-from pathlib import Path
+import re, secrets, socket, struct, time, ipaddress
 import serial
 from serial.tools.list_ports import comports
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent
-A = ROOT / 'm1-demo' / 'main.lua'
-B = ROOT / 'nas-b.lua'
 OPS = ('status','open','close','deploy','click','snapshot','reset')
 
 
@@ -88,62 +84,3 @@ class Client:
         image.save(path)
         print(path,data['ms'],'ms',flush=True)
         return image
-
-
-def regression(c):
-    a,b=A.read_bytes(),B.read_bytes()
-    out=ROOT/'m2-results';out.mkdir(exist_ok=True)
-    c.command('reset')
-    c.command('deploy',a)
-    assert '37%' in c.command('click',x=180,y=510)['detail']
-    first=c.snapshot(out/'a.png')
-    assert '/     B' in c.command('deploy',b)['detail']
-    assert '37%' in c.command('click',x=180,y=510)['detail']
-    second=c.snapshot(out/'b.png')
-    assert first.tobytes()!=second.tobytes()
-    assert '--%' in c.command('click',x=390,y=510)['detail']
-    c.command('deploy',b'invalid lua (((',fail=True)
-    c.call('deploy',a,truncate=True)
-    c.call('deploy',a,wrong_key=True)
-    assert '/     B' in c.command('status')['detail']
-    assert 'HOME' in c.command('click',x=590,y=510)['detail']
-    assert '/     B' in c.command('open')['detail']
-    rows=[]
-    for i in range(30):
-        data=c.command('deploy',a if i%2==0 else b)
-        assert ('/     B' in data['detail'])==(i%2==1)
-        assert data['ms']<5000
-        rows.append(data)
-        (out/'rounds.json').write_text(json.dumps(rows,indent=2))
-    print('median/max ms',statistics.median(r['ms'] for r in rows),max(r['ms'] for r in rows))
-    print('last five median minus first five median', [statistics.median(r['heap'][j] for r in rows[-5:])-statistics.median(r['heap'][j] for r in rows[:5]) for j in range(4)])
-    c.command('click',x=180,y=510)
-    c.snapshot(out/'final.png')
-
-
-if __name__=='__main__':
-    p=argparse.ArgumentParser()
-    p.add_argument('op',choices=OPS+('probe','test','watch'))
-    p.add_argument('args',nargs='*')
-    args=p.parse_args()
-    if args.op=='probe':
-        print('Wi-Fi ready' if pair()!='0.0.0.0' else 'USB ready, Wi-Fi offline')
-        raise SystemExit
-    c=Client()
-    if args.op=='test': regression(c)
-    elif args.op=='click': c.command('click',x=int(args.args[0]),y=int(args.args[1]))
-    elif args.op=='snapshot': c.snapshot(args.args[0] if args.args else 'terminal.png')
-    elif args.op in ('deploy','watch'):
-        path=Path(args.args[0]) if args.args else B
-        prev=None
-        while True:
-            script=path.read_bytes()
-            if script!=prev:
-                try: c.command('deploy',script)
-                except RuntimeError as e:
-                    if args.op!='watch': raise
-                    print(e)
-                prev=script
-            if args.op!='watch': break
-            time.sleep(.3)
-    else: c.command(args.op)

@@ -12,9 +12,9 @@ const boot=`<script>
  Module.FS.symlink('/fonts/fusion-pixel-12px.ttf','/system/fonts/fusion-pixel-12px.ttf');
  for (const k of ['main','host']) {
   const response=await fetch('/'+k+'.lua');if(!response.ok)throw Error('Missing '+k);
-  espClawSim.mountBytes('/m1/'+k+'.lua',new Uint8Array(await response.arrayBuffer()));
+  espClawSim.mountBytes('/app/'+k+'.lua',new Uint8Array(await response.arrayBuffer()));
  }
- await espClawSim.runPath('/m1/host.lua',true);
+ await espClawSim.runPath('/app/host.lua',true);
 })();</script>`;
 const port=Number(process.env.PORT||8791);
 const server=createServer((req,res)=>{
@@ -23,7 +23,7 @@ const server=createServer((req,res)=>{
  if(![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host)){res.writeHead(403).end();return;}
  try{
   const url=req.url==='/'?'/esp_claw_sim.html':req.url;
-  const script={'/main.lua':'../m1-demo/main.lua','/host.lua':'host.lua'}[url];
+  const script={'/main.lua':'../examples/nas/main.lua','/host.lua':'host.lua'}[url];
   if(script){res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8'}).end(readFileSync(script));return;}
   const ext=/^\/esp_claw_sim\.(html|js|wasm|data)$/.exec(url)?.[1];
   if(!ext){res.writeHead(404).end();return;}
