@@ -79,7 +79,9 @@ local function render(d,err)
         note:set_text(online and ('持续运行   ' .. display(d.hours,' 小时')) or '采集器断开时不显示旧读数')
     end
 end
+local subscribed = false
 local function refresh()
+    if not subscribed and t.subscribe then subscribed=t.subscribe('nas.status') end
     local ok,why=t.request('nas.status',render)
     if not ok and why~='busy' then render(nil,why) end
 end
