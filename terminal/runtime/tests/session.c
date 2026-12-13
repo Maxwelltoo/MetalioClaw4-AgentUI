@@ -27,6 +27,22 @@ static void flush(lv_display_t *d, const lv_area_t *area, uint8_t *pixels) {
     (void)area; (void)pixels;
     lv_display_flush_ready(d);
 }
+static int polls, released;
+static void *begin(void) { polls = 0; return &polls; }
+static bool poll_job(void *job, terminal_snapshot_t *out, const char **error) {
+    CHECK(job == &polls && !*error);
+    if (++polls < 2) return false;
+    out->fields[out->count++] = (terminal_field_t){"total_kib", 4000000, TERMINAL_INTEGER};
+    out->fields[out->count++] = (terminal_field_t){"free_kib", 3100000, TERMINAL_INTEGER};
+    return true;
+}
+static void release(void *job) { CHECK(job == &polls); ++released; }
+static const char *device(terminal_snapshot_t *out) {
+    out->fields[out->count++] = (terminal_field_t){"width", 320, TERMINAL_INTEGER};
+    out->fields[out->count++] = (terminal_field_t){"height", 240, TERMINAL_INTEGER};
+    out->fields[out->count++] = (terminal_field_t){"storage", 1, TERMINAL_BOOLEAN};
+    return NULL;
+}
 int main(int argc, char **argv) {
     lv_init();
     lv_display_t *d = lv_display_create(320, 240);
@@ -34,8 +50,10 @@ int main(int argc, char **argv) {
     lv_display_set_buffers(d, pixels, NULL, sizeof(pixels), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(d, flush);
     lv_obj_t *parent = lv_screen_active();
-    const terminal_capability_t providers[] = {{"battery.read", battery}};
-    const terminal_host_t host = {resize, respond, providers, 1};
+    const terminal_async_t ops = {begin, poll_job, release};
+    const terminal_capability_t providers[] = {{"battery.read", battery, NULL},
+        {"device.info", device, NULL}, {"storage.info", NULL, &ops}};
+    const terminal_host_t host = {resize, respond, providers, 3};
     const char script[] = "local lv=require('lvgl');lv.init();local s=lv.create_screen();s:load();"
         "assert(require('terminal').request(function(v) assert(v=='host response') end))";
     for (int i = 0; i < 30; ++i) {
@@ -69,6 +87,23 @@ int main(int argc, char **argv) {
     CHECK(reads == 1 && terminal_bindings_alive());
     lv_tick_inc(20); lv_timer_handler();
     CHECK(reads == 2 && !terminal_bindings_alive() && !blocks && !*terminal_bindings_error());
+    const char delayed[] =
+        "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
+        "assert(t.request('storage.info',function(v,e) assert(v.free_kib==3100000 and not e); t.exit() end))";
+    CHECK(terminal_bindings_start(parent, delayed, strlen(delayed), &host, NULL, 0));
+    lv_tick_inc(20); lv_timer_handler();
+    CHECK(polls == 1 && released == 0 && terminal_bindings_alive());
+    terminal_bindings_stop();
+    CHECK(released == 1 && !blocks);
+    CHECK(terminal_bindings_start(parent, delayed, strlen(delayed), &host, NULL, 0));
+    for (int i = 0; i < 2; ++i) { lv_tick_inc(20); lv_timer_handler(); }
+    CHECK(released == 2 && !blocks && !*terminal_bindings_error());
+    const char timeout[] =
+        "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
+        "assert(t.request('storage.info',function(v,e) assert(not v and e=='timeout'); t.exit() end))";
+    CHECK(terminal_bindings_start(parent, timeout, strlen(timeout), &host, NULL, 0));
+    lv_tick_inc(5100); lv_timer_handler();
+    CHECK(released == 3 && polls == 0 && !blocks && !*terminal_bindings_error());
     for (int i = 1; i < argc; ++i) {
         FILE *file = fopen(argv[i], "rb");
         CHECK(file);
@@ -77,7 +112,7 @@ int main(int argc, char **argv) {
         CHECK(feof(file) && !ferror(file) && len < sizeof(source));
         fclose(file);
         CHECK(terminal_bindings_start(parent, source, len, &host, NULL, 0));
-        lv_tick_inc(20); lv_timer_handler();
+        for (int n = 0; n < 4; ++n) { lv_tick_inc(20); lv_timer_handler(); }
         CHECK(terminal_bindings_alive());
         terminal_bindings_stop();
         CHECK(!blocks && !lv_obj_get_child_count(parent));

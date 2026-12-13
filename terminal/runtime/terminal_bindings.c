@@ -18,6 +18,7 @@ typedef struct {
     int events[MAX_EVENTS], request;
     uint32_t requested_at;
     const terminal_capability_t *provider;
+    void *job;
     bool exit_requested, closing;
     size_t used;
     const char *source;
@@ -74,7 +75,7 @@ static int request(lua_State *L)
         const char *name = luaL_checklstring(L, 1, &len);
         for (size_t i = 0; i < app.host.count; ++i) {
             const terminal_capability_t *entry = &app.host.capabilities[i];
-            if (entry->read && strlen(entry->name) == len && !memcmp(entry->name, name, len)) {
+            if ((entry->read || entry->async_ops) && strlen(entry->name) == len && !memcmp(entry->name, name, len)) {
                 provider = entry;
                 break;
             }
@@ -83,6 +84,14 @@ static int request(lua_State *L)
     } else if (!app.host.reply) return reject(L, "unsupported");
     lua_pushvalue(L, callback);
     app.request = luaL_ref(L, LUA_REGISTRYINDEX);
+    if (provider && provider->async_ops) {
+        app.job = provider->async_ops->begin();
+        if (!app.job) {
+            luaL_unref(L, LUA_REGISTRYINDEX, app.request);
+            app.request = LUA_NOREF;
+            return reject(L, "busy");
+        }
+    }
     app.provider = provider;
     app.requested_at = lv_tick_get();
     return ok(L);
@@ -91,10 +100,8 @@ static bool due(void)
 {
     return app.request != LUA_NOREF && lv_tick_elaps(app.requested_at) >= (app.provider ? 1U : 250U);
 }
-static void reply_snapshot(lua_State *L, const terminal_capability_t *provider)
+static void reply_snapshot(lua_State *L, terminal_snapshot_t data, const char *error)
 {
-    terminal_snapshot_t data = {0};
-    const char *error = provider->read(&data);
     if (data.count > sizeof(data.fields) / sizeof(data.fields[0])) error = "overflow";
     if (error) {
         lua_pushnil(L);
@@ -147,12 +154,21 @@ static int dispatch(lua_State *L)
         lua_call(L, 0, 0);
     }
     if (!app.exit_requested && due()) {
+        terminal_snapshot_t data = {0};
+        const char *error = NULL;
+        if (app.job) {
+            const terminal_async_t *ops = app.provider->async_ops;
+            if (lv_tick_elaps(app.requested_at) >= 5000) error = "timeout";
+            else if (!ops->poll(app.job, &data, &error)) return 0;
+            ops->release(app.job);
+            app.job = NULL;
+        } else if (app.provider) error = app.provider->read(&data);
         lua_rawgeti(L, LUA_REGISTRYINDEX, app.request);
         luaL_unref(L, LUA_REGISTRYINDEX, app.request);
         app.request = LUA_NOREF;
         const terminal_capability_t *provider = app.provider;
         app.provider = NULL;
-        if (provider) reply_snapshot(L, provider);
+        if (provider) reply_snapshot(L, data, error);
         else {
             lua_pushstring(L, app.host.reply(app.sequence++));
             lua_call(L, 1, 0);
@@ -185,6 +201,7 @@ void terminal_bindings_stop(void)
     if (app.closing || !app.L) return;
     app.closing = true;
     if (app.timer) lv_timer_delete(app.timer);
+    if (app.job) app.provider->async_ops->release(app.job);
     widgets_detach();
     lua_close(app.L);
     memset(&app, 0, sizeof(app));
