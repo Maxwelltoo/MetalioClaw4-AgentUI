@@ -1,4 +1,6 @@
 #include "snapshots.h"
+#include "nas_snapshot.h"
+#include "esp_timer.h"
 #include "board.h"
 #include "SdCardManager.hpp"
 #include "freertos/FreeRTOS.h"
@@ -81,6 +83,7 @@ const char* ReadBattery(terminal_snapshot_t* out) {
 
 void RegisterSnapshots(terminal_host_t& host) {
     static const terminal_capability_t providers[] = {
+        {"nas.status", [](terminal_snapshot_t* out) { return nas.Read(out, esp_timer_get_time()); }, nullptr},
         {"battery.read", ReadBattery, nullptr},
         {"device.info", ReadDevice, nullptr},
         {"storage.info", nullptr, &volume_ops},

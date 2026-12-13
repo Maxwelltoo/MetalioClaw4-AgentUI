@@ -53,7 +53,7 @@ class Client:
         with socket.create_connection((self.ip,8792),timeout=10) as sock:
             nonce=exact(sock,11)
             cipher=AESGCM(secrets.token_bytes(32)) if wrong_key else self.cipher
-            msg=cipher.encrypt(nonce+b'\0',struct.pack('!BHH',OPS.index(op),x,y)+body,None)
+            msg=cipher.encrypt(nonce+b'\0',struct.pack('!BHH',(7 if op == 'nas' else OPS.index(op)),x,y)+body,None)
             sock.sendall(struct.pack('!I',len(msg))+(msg[:9] if truncate else msg))
             if truncate or wrong_key:
                 sock.shutdown(socket.SHUT_WR)

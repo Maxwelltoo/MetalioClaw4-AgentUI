@@ -1,4 +1,6 @@
 #include "dev_server.h"
+#include "nas_snapshot.h"
+#include "esp_timer.h"
 #include "terminal_host/view_api.h"
 #include "pairing.h"
 #include "ui_dispatcher.h"
@@ -29,7 +31,14 @@ char op[12];
 int x,y;
 size_t length;
 void Done() { xSemaphoreGive(finished); }
-void Dispatch() { RunTerminalCommand(op, reinterpret_cast<char*>(plain+5), length, x, y, &result, Done); }
+void Dispatch() {
+    if (plain[0] == 7) {
+        result.ok = terminal::nas.Accept(plain + 5, length, esp_timer_get_time());
+        strcpy(result.detail, result.ok ? "updated" : "bad sample");
+        return Done();
+    }
+    RunTerminalCommand(op, reinterpret_cast<char*>(plain+5), length, x, y, &result, Done);
+}
 
 bool Save(const void* data,size_t n) {
     nvs_handle_t store;
@@ -86,10 +95,12 @@ void Serve(int fd) {
     if (size<21 || size>limit+21 || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
     if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,limit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset"};
-    if (plain[0]>=7) return;
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas"};
+    if (plain[0]>=8) return;
     strcpy(op,names[plain[0]]); x=plain[1]*256+plain[2]; y=plain[3]*256+plain[4]; length=n-5;
-    if ((plain[0]==3) != (length>0) || memchr(plain+5,0,length)) return;
+    if (plain[0] == 7) {
+        if (length != 21 || x || y) return;
+    } else if ((plain[0]==3) != (length>0) || memchr(plain+5,0,length)) return;
     Invalidate();
     result={};
     if (!UiDispatcher::Post(Dispatch)) return;
