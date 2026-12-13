@@ -1,3 +1,4 @@
+import {hostFor} from './fixture.mjs';
 // Bind only to loopback. The upstream simulator supports script injection via postMessage.
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
@@ -24,7 +25,7 @@ const server=createServer((req,res)=>{
  try{
   const url=req.url==='/'?'/esp_claw_sim.html':req.url;
   const script={'/main.lua':process.argv[2] || '../examples/nas/main.lua','/host.lua':'host.lua'}[url];
-  if(script){res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8'}).end(readFileSync(script));return;}
+  if(script){res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8'}).end(url==='/host.lua'?hostFor(process.argv[2]||'../examples/nas/main.lua'):readFileSync(script));return;}
   const ext=/^\/esp_claw_sim\.(html|js|wasm|data)$/.exec(url)?.[1];
   if(!ext){res.writeHead(404).end();return;}
   const file=readFileSync('build'+url);res.writeHead(200,{'Content-Type':types[ext]});

@@ -1,3 +1,4 @@
+import {hostFor} from './fixture.mjs';
 import {chromium} from 'playwright';
 import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -76,6 +77,22 @@ try {
  await capture('tasks');
  assert.notEqual(frames.resources,frames.tasks);
  await click(590,624);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+ for(const slug of ['today','magpie']) {
+   const path=`../apps/${slug}/main.lua`;
+   await page.evaluate(({bytes,host})=>{
+     espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
+     window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
+   },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
+   await wait('DATA_SIMULATED data.'+slug);await capture(slug);
+   if(slug==='magpie') {
+     for(const [x,suffix] of [[226,'models'],[360,'trend'],[494,'quota']]) {
+       await click(x,630);await capture(suffix);assert.notEqual(frames[slug],frames[suffix]);
+     }
+   } else {
+     await click(180,630);await page.waitForFunction(()=>document.querySelector('#log').value.split('DATA_SIMULATED data.today').length>=3);
+   }
+   await click(610,630);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+ }
  assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
 } catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}

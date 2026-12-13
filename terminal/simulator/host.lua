@@ -34,7 +34,7 @@ package.loaded.terminal = {
                 return false, 'invalid_argument'
             end
         elseif argc==3 then return false, 'invalid_argument' end
-        if argc>1 and name ~= 'session.send' and name ~= 'session.recv' and name ~= 'rpc.system.uptime' and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' and name ~= 'nas.status' then return false, 'unsupported' end
+        if argc>1 and not (simulatedData and simulatedData[name]) and name ~= 'session.send' and name ~= 'session.recv' and name ~= 'rpc.system.uptime' and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' and name ~= 'nas.status' then return false, 'unsupported' end
         pending = {name=name, text=text, callback=callback, due=system.millis()+250}
         return true
     end,
@@ -50,7 +50,12 @@ while not exiting do
     if pending and system.millis() >= pending.due then
         local callback, name, text = pending.callback, pending.name, pending.text
         pending = nil
-        if name == 'session.send' then
+        if simulatedData and simulatedData[name] then
+            local value=simulatedData[name]
+            value.simulated=true
+            callback(value,nil)
+            print('DATA_SIMULATED '..name)
+        elseif name == 'session.send' then
             message=text
             callback({simulated=true}, nil)
         elseif name == 'session.recv' then
