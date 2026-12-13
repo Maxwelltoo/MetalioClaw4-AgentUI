@@ -25,12 +25,15 @@ local function render()
  state:set_text(not d and '暂不可用，稍后重试' or ref and (names[d.state] or d.state) or (#d.rows==0 and '暂无会话' or '会话列表    '..(page+1)))
  for i=1,4 do
   local r=d and not ref and d.rows[i]
-  buttons[i]:set_pos(ref and 760 or 30,177+(i-1)*97)
+  buttons[i]:set_pos(r and 30 or 760,177+(i-1)*97)
   buttons[i]:set_text(r and (r.ref..'      '..(names[r.state] or r.state)) or '')
  end
  local auth=d and d.token
  body:set_text(ref and d and (auth and ('工具申请    '..d.title..'\n\n仅限本次操作。详情不明确时请拒绝。') or d.text) or '')
  body:set_style({text_color=auth and warn or fg})
+ if not ref and d and #d.rows==0 then body:set_text('从 NAS 发起对话后，可在这里查看进度、处理授权或取消任务。') end
+ buttons[5]:set_pos((ref or page>0) and 30 or 760,590)
+ buttons[6]:set_pos((ref or (d and d.more)) and 254 or 760,590)
  buttons[5]:set_text(ref and '会话列表' or '上一页')
  buttons[6]:set_text(not ref and '下一页' or auth and '拒绝' or d and d.state=='running' and '取消任务' or '刷新')
  buttons[7]:set_text(auth and d.allow and (confirm==auth and '确认允许' or '允许一次') or '退出')
