@@ -1,0 +1,9 @@
+{
+  "id": "io.metalio.today",
+  "name": "今日",
+  "version": "1.0.0",
+  "entry": "main.lua",
+  "capabilities": ["data.today"],
+  "storage": {"package": "internal", "data": "none"},
+  "collector": {"ttl_s": 60}
+}

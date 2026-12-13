@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["date", "weekday"],
+  "dependentRequired": {
+    "steps": ["steps_date"], "steps_date": ["steps"],
+    "weight": ["weight_date"], "weight_date": ["weight"],
+    "sleep_date": ["sleep"]
+  },
+  "$defs": {
+    "day": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "weather": {"type": "string", "minLength": 1, "maxLength": 21, "pattern": "^[一-鿿（）() ·0-9~C-]+$"}
+  },
+  "properties": {
+    "date": {"$ref": "#/$defs/day"},
+    "weekday": {"type": "string", "pattern": "^星期[一二三四五六日]$"},
+    "calendar": {"type": "string", "pattern": "^[一-鿿（）() ·]{1,12}$"},
+    "weather": {"$ref": "#/$defs/weather"},
+    "tomorrow": {"$ref": "#/$defs/weather"},
+    "updated": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} ([01][0-9]|2[0-3]):[0-5][0-9]$"},
+    "steps": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "steps_date": {"$ref": "#/$defs/day"},
+    "weight": {"type": "string", "pattern": "^([1-9][0-9]{0,2}[.][0-9]|0[.][1-9]) kg$"},
+    "weight_date": {"$ref": "#/$defs/day"},
+    "sleep": {"type": "string", "pattern": "^(([0-9]|1[0-9]|2[0-3]) 小时 [0-5][0-9]|24 小时 00) 分$"},
+    "sleep_date": {"$ref": "#/$defs/day"}
+  }
+}
