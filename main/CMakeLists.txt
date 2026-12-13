@@ -283,12 +283,12 @@ endif()
 option(METALIO_BOARD_CHECKS "Enable USB-only hardware tests" OFF)
 if(METALIO_M2 AND METALIO_BOARD_CHECKS)
     target_sources(${COMPONENT_LIB} PRIVATE diagnostics/board_check.cc diagnostics/storage_check.cc diagnostics/power_check.cc diagnostics/media_check.cc)
-    set_property(SOURCE main.cc application.cc display/agent_ui/apps/terminal/m2_wifi.cc
+    set_property(SOURCE main.cc application.cc terminal_host/pairing.cc
                  boards/common/uart_eth_modem.cc boards/common/nt26_board.cc
                  APPEND PROPERTY COMPILE_DEFINITIONS METALIO_BOARD_CHECKS=1)
 endif()
 if(METALIO_M2)
-    target_sources(${COMPONENT_LIB} PRIVATE display/agent_ui/apps/terminal/m2_server.cc display/agent_ui/apps/terminal/m2_wifi.cc)
+    target_sources(${COMPONENT_LIB} PRIVATE terminal_host/dev_server.cc terminal_host/pairing.cc)
     set_property(SOURCE main.cc application.cc boards/metalio-claw-4/metalio-claw-4.cc
         display/agent_ui/agent_ui_runtime.cc display/agent_ui/apps/terminal/terminal_view.cc
         APPEND PROPERTY COMPILE_DEFINITIONS METALIO_M2=1)

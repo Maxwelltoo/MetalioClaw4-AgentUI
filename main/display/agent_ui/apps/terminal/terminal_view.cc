@@ -1,5 +1,5 @@
 #include "terminal_view.h"
-#include "m2_view.h"
+#include "terminal_host/view_api.h"
 #include "esp_heap_caps.h"
 #include <cstdio>
 #include <cstdlib>
@@ -15,12 +15,12 @@ namespace agent_ui {
 namespace {
 extern const uint8_t script_start[] asm("_binary_main_lua_start");
 extern const uint8_t script_end[] asm("_binary_main_lua_end");
-constexpr char tag[] = "M1Terminal";
+constexpr char tag[] = "TerminalView";
 lv_obj_t* owner = nullptr;
 lv_timer_t* monitor = nullptr;
 
 struct Script {
-    char* data = nullptr;  // nullptr selects the immutable M1 script
+    char* data = nullptr;  // nullptr selects the embedded script
     size_t len = 0;
     bool Copy(const char* bytes, size_t n) {
         if (!bytes || !n || n > 65536) return false;
@@ -42,7 +42,7 @@ struct Operation {
     lv_timer_t* timer = nullptr;
     lv_display_t* display = nullptr;
     lv_obj_t* target = nullptr;
-    M2Result* result = nullptr;
+    TerminalResult* result = nullptr;
     void (*done)() = nullptr;
     uint32_t started = 0;
     bool flushed = false;
@@ -80,7 +80,7 @@ bool Restore() {
     if (!active.data) return false;
     active.Clear();
 #ifdef METALIO_M2
-    M2InvalidateSaved();
+    InvalidateSavedScript();
 #endif
     terminal_bindings_stop();
     return Start(active);
@@ -230,7 +230,7 @@ void CheckExit(lv_timer_t*) {
         if (active.data) {
             active.Clear();
 #ifdef METALIO_M2
-            M2InvalidateSaved();
+            InvalidateSavedScript();
 #endif
             if (current && Restore()) return;
         }
@@ -245,14 +245,14 @@ void OnDelete(lv_event_t* event) {
 }
 }  // namespace
 
-void M2SetInitial(const char* body, size_t len) {
+void SetInitialScript(const char* body, size_t len) {
     if (owner || pending.phase != Phase::Idle) return;
     active.Clear();
     if (body && len) active.Copy(body, len);
 }
 
-void M2Run(const char* op, const char* body, size_t len, int x, int y,
-           M2Result* result, void (*done)()) {
+void RunTerminalCommand(const char* op, const char* body, size_t len, int x, int y,
+           TerminalResult* result, void (*done)()) {
     *result = {};
     if (pending.result) {
         snprintf(result->detail, sizeof(result->detail), "busy");

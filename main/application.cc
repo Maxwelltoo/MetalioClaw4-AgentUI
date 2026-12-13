@@ -1,6 +1,6 @@
 #include "application.h"
 #ifdef METALIO_M2
-#include "display/agent_ui/apps/terminal/m2_server.h"
+#include "terminal_host/dev_server.h"
 #ifdef METALIO_BOARD_CHECKS
 #include "diagnostics/board_check.h"
 #endif
@@ -839,7 +839,7 @@ void Application::Start() {
         return;
     }
 #endif
-    agent_ui::StartM2Server();
+    agent_ui::StartDeveloperServer();
     SetDeviceState(kDeviceStateIdle);
     return;
 #elif defined(METALIO_M1_OFFLINE)

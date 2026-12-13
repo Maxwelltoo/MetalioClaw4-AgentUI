@@ -1,6 +1,6 @@
-#include "m2_server.h"
-#include "m2_view.h"
-#include "m2_wifi.h"
+#include "dev_server.h"
+#include "terminal_host/view_api.h"
+#include "pairing.h"
 #include "ui_dispatcher.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -22,14 +22,14 @@ constexpr size_t limit = 12288, chunk = 16384;
 constexpr int port = 8792;
 std::atomic<bool> invalid{false};
 SemaphoreHandle_t finished;
-M2Result result{};
+TerminalResult result{};
 uint8_t *plain, *wire;
 uint32_t boot_id;
 char op[12];
 int x,y;
 size_t length;
 void Done() { xSemaphoreGive(finished); }
-void Dispatch() { M2Run(op, reinterpret_cast<char*>(plain+5), length, x, y, &result, Done); }
+void Dispatch() { RunTerminalCommand(op, reinterpret_cast<char*>(plain+5), length, x, y, &result, Done); }
 
 bool Save(const void* data,size_t n) {
     nvs_handle_t store;
@@ -58,7 +58,7 @@ struct Session {
     ~Session() { psa_destroy_key(key); }
     bool Open(int fd) {
         uint8_t secret[32];
-        if (!terminal::CopyM2SessionKey(secret)) return false;
+        if (!terminal::CopySessionKey(secret)) return false;
         psa_key_attributes_t a=PSA_KEY_ATTRIBUTES_INIT;
         psa_set_key_type(&a,PSA_KEY_TYPE_AES);
         psa_set_key_bits(&a,256);
@@ -125,9 +125,9 @@ void Server(void*) {
         length=limit;
         bool loaded=nvs_get_blob(store,"active",plain,&length)==ESP_OK;
         nvs_close(store);
-        if (loaded && UiDispatcher::Post([](){M2SetInitial(reinterpret_cast<char*>(plain),length); Done();})) xSemaphoreTake(finished,portMAX_DELAY);
+        if (loaded && UiDispatcher::Post([](){SetInitialScript(reinterpret_cast<char*>(plain),length); Done();})) xSemaphoreTake(finished,portMAX_DELAY);
     }
-    terminal::StartM2Wifi();
+    terminal::StartPairingWifi();
     sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(port);addr.sin_addr.s_addr=htonl(INADDR_ANY);
     int sock=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
     if (sock<0 || bind(sock,reinterpret_cast<sockaddr*>(&addr),sizeof(addr)) || listen(sock,2)) {
@@ -144,8 +144,8 @@ void Server(void*) {
     }
 }
 }
-void M2InvalidateSaved() { invalid=true; }
-void StartM2Server() {
-    if(xTaskCreate(Server,"m2_link",10240,nullptr,4,nullptr)!=pdPASS) ESP_LOGE("M2","no stack");
+void InvalidateSavedScript() { invalid=true; }
+void StartDeveloperServer() {
+    if(xTaskCreate(Server,"dev_link",10240,nullptr,4,nullptr)!=pdPASS) ESP_LOGE("M2","no stack");
 }
 }

@@ -1,4 +1,4 @@
-#include "m2_wifi.h"
+#include "pairing.h"
 #ifdef METALIO_BOARD_CHECKS
 #include "diagnostics/board_check.h"
 #endif
@@ -23,7 +23,7 @@
 
 namespace agent_ui::terminal {
 namespace {
-constexpr char kTag[] = "M2Wifi";
+constexpr char kTag[] = "PairingWifi";
 constexpr char kPair[] = "M2PAIR1:";
 constexpr size_t kPrefixSize = sizeof(kPair) - 1;
 constexpr size_t kKeySize = 32;
@@ -103,7 +103,7 @@ void PairTask(void*) {
     for (;;) {
         // The existing console is USB Serial/JTAG. Keep the default VFS and
         // its write lock. Do not install a second ISR, switch the VFS backend,
-        // run a REPL, or use an echoing line editor. M2 is the sole RX reader.
+        // run a REPL, or use an echoing line editor. PairTask is the sole RX reader.
         const int n = usb_serial_jtag_is_driver_installed()
             ? usb_serial_jtag_read_bytes(chunk, sizeof(chunk), 0)
             : static_cast<int>(::read(STDIN_FILENO, chunk, sizeof(chunk)));
@@ -138,7 +138,7 @@ void PairTask(void*) {
 }
 }  // namespace
 
-bool CopyM2SessionKey(uint8_t out[32]) {
+bool CopySessionKey(uint8_t out[32]) {
     if (!out) return false;
     portENTER_CRITICAL(&key_lock);
     const bool valid = paired;
@@ -147,7 +147,7 @@ bool CopyM2SessionKey(uint8_t out[32]) {
     return valid;
 }
 
-void StartM2Wifi() {
+void StartPairingWifi() {
     if (started.exchange(true)) return;
     // Both upstream components otherwise print saved SSIDs on scan/overwrite.
     esp_log_level_set("WifiStation", ESP_LOG_NONE);
@@ -160,7 +160,7 @@ void StartM2Wifi() {
         return;
     }
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
-    if (xTaskCreateWithCaps(PairTask, "m2_usb_rx", 4096, nullptr, 3, nullptr,
+    if (xTaskCreateWithCaps(PairTask, "pair_usb", 4096, nullptr, 3, nullptr,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(kTag, "M2 USB task unavailable");
     }
