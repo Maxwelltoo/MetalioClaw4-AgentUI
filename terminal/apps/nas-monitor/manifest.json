@@ -1,0 +1,8 @@
+{
+  "id": "io.metalio.nas-monitor",
+  "name": "NAS 状态",
+  "version": "0.1.0",
+  "entry": "main.lua",
+  "capabilities": ["nas.status"],
+  "storage": {"package": "internal", "data": "none"}
+}
