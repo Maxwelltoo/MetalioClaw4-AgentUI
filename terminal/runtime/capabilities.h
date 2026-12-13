@@ -15,6 +15,7 @@ typedef struct {
     terminal_field_t fields[12];
     size_t count;
     char text[129]; // Optional NUL-terminated UTF-8 result
+    const struct cJSON *object; // Owned by asynchronous job until release.
 } terminal_snapshot_t;
 // begin must copy text before returning. A missing argument is NULL, 0.
 typedef struct {

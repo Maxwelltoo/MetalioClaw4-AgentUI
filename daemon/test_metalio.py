@@ -46,9 +46,14 @@ class Tests(unittest.TestCase):
                 peer.sendall(packet[:3])
                 peer.sendall(packet[3:])
                 result.result()
-                r = peer.recv(172, socket.MSG_WAITALL)
+                r = peer.recv(3105 if raw[1] == 5 else 172, socket.MSG_WAITALL)
                 reply = self.cipher.decrypt(r[:12], r[12:], challenge + nonce)
                 self.assertEqual(reply[:2], bytes((1, raw[1])))
+                if raw[1] == 5:
+                    self.assertEqual(len(reply), 3077)
+                    size = int.from_bytes(reply[3:5], 'big')
+                    self.assertFalse(any(reply[5+size:]))
+                    return reply[2], reply[5:5+size]
                 self.assertEqual(len(reply), 144)
                 self.assertFalse(any(reply[4+reply[3]:]))
                 return reply[2], reply[4:4+reply[3]]

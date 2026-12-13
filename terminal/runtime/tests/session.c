@@ -1,4 +1,5 @@
 #include "terminal_bindings.h"
+#include "data_object.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -52,6 +53,7 @@ static bool subscribe(const char *name, bool enable) {
 }
 static int op;
 static bool bad_text;
+static cJSON *fixture;
 static void *remote_begin(const char *name, const char *text, size_t n) {
     CHECK(started == ended);
     if (!strcmp(name, "session.send")) {
@@ -59,7 +61,23 @@ static void *remote_begin(const char *name, const char *text, size_t n) {
         op = 1;
     } else {
         CHECK(!text && !n);
-        if (!strcmp(name, "session.recv")) op = 2;
+        if (!strncmp(name, "data.", 5)) {
+            op = 5;
+            if (!strcmp(name, "data.test")) {
+                const char raw[] = "{\"rows\":[{\"title\":\"今天\",\"x\":0.5,\"ok\":true}]}";
+                fixture = terminal_parse_object(raw, sizeof(raw)-1);
+            } else {
+                char path[128], buf[3073];
+                snprintf(path, sizeof(path), "apps/%s/fixture.json", name+5);
+                FILE *file = fopen(path, "rb");
+                CHECK(file);
+                size_t n = fread(buf, 1, sizeof(buf), file);
+                fclose(file);
+                while (n && buf[n-1] <= ' ') --n;
+                fixture = terminal_parse_object(buf,n);
+            }
+            CHECK(fixture);
+        } else if (!strcmp(name, "session.recv")) op = 2;
         else { CHECK(!strcmp(name, "rpc.system.uptime")); op = 3; }
     }
     ++started;
@@ -69,10 +87,11 @@ static bool remote_poll(void *job, terminal_snapshot_t *out, const char **error)
     CHECK(job == &op && !*error && started == ended + 1);
     if (bad_text) memset(out->text, 'x', sizeof(out->text));
     else if (op == 2) strcpy(out->text, "你好🌐");
+    if (op == 5) out->object = fixture;
     if (op == 3) out->fields[out->count++] = (terminal_field_t){"seconds", 75, TERMINAL_INTEGER};
     return true;
 }
-static void remote_release(void *job) { CHECK(job == &op && ++ended == started); }
+static void remote_release(void *job) { CHECK(job == &op && ++ended == started); cJSON_Delete(fixture); fixture = NULL; }
 static void test_remote(lv_obj_t *parent, const terminal_host_t *host) {
     const char script[] =
         "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
@@ -186,6 +205,14 @@ int main(int argc, char **argv) {
     const terminal_remote_t remote = {subscribe, remote_begin, remote_poll, remote_release};
     host.remote = &remote;
     test_remote(parent, &host);
+    const char nested[] = "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
+        "assert(not t.request('data../abc',function() end));"
+        "assert(t.request('data.test',function(v,e) local r=v.rows[1];assert(r.title=='今天' and r.x==0.5 and r.ok);t.exit() end))";
+    CHECK(terminal_bindings_start(parent, nested, strlen(nested), &host, NULL, 0));
+    lv_tick_inc(6000); lv_timer_handler();
+    CHECK(!blocks && !*terminal_bindings_error() && !fixture);
+    const char *bad[] = {"{}x", "[]", "{\"x\":null}", "{\"k\":[[[[[[1]]]]]]}", "{\"k\":\"\\u0000\"}"};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);++i) CHECK(!terminal_parse_object(bad[i],strlen(bad[i])));
     for (int i = 1; i < argc; ++i) {
         FILE *file = fopen(argv[i], "rb");
         CHECK(file);

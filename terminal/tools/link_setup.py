@@ -29,6 +29,7 @@ for folder in [config,lib,unit.parent,cli.parent]:
 (config/'key').write_bytes(secrets.token_bytes(32))
 (config/'address').write_text(str(address))
 (lib/'metalio.py').write_bytes(service)
+(lib/'sources.py').write_bytes(sources)
 (lib/'collect.py').write_bytes(collector)
 (lib/'metalio.py').chmod(0o700)
 cli.symlink_to(lib/'metalio.py')
@@ -79,7 +80,7 @@ if __name__=='__main__':
     args=parser.parse_args()
     if args.action=='install':
         program=''.join(f'{name}={path.read_bytes()!r}\n' for name,path in [
-            ('service',ROOT/'daemon/metalio.py'),('collector',ROOT/'terminal/apps/nas-monitor/collect.py'),
+            ('service',ROOT/'daemon/metalio.py'),('sources',ROOT/'daemon/sources.py'),('collector',ROOT/'terminal/apps/nas-monitor/collect.py'),
             ('unit_bytes',ROOT/'daemon/metalio.service')])
         ssh(args.host,program+SETUP)
         print('User service installed')

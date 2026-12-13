@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "widgets.h"
+#include "data_object.h"
 #include "terminal_bindings.h"
 #include "lua.h"
 #include "lauxlib.h"
@@ -20,7 +21,7 @@ typedef struct {
     int periodic;
     const terminal_capability_t *provider;
     void *job;
-    bool exit_requested, closing, subscribed;
+    bool exit_requested, closing, subscribed, structured;
     size_t used;
     const char *source;
     size_t length;
@@ -112,7 +113,10 @@ static int request(lua_State *L)
             text = lua_tolstring(L, 2, &text_len);
             if (!valid_text(text, text_len)) return reject(L, "invalid_argument");
         } else if (callback == 3) return reject(L, "invalid_argument");
-        if (send || !strcmp(name, "rpc.system.uptime") || !strcmp(name, "session.recv")) {
+        bool structured = len > 5 && len <= 36 && !memcmp(name, "data.", 5);
+        if (structured && strspn(name+5, "abcdefghijklmnopqrstuvwxyz0123456789-") != len-5)
+            return reject(L, "invalid_argument");
+        if (structured || send || !strcmp(name, "rpc.system.uptime") || !strcmp(name, "session.recv")) {
             remote = app.host.remote;
             if (!remote || !remote->begin || !remote->poll || !remote->release) return reject(L, "unsupported");
         } else {
@@ -128,6 +132,7 @@ static int request(lua_State *L)
     } else if (!app.host.reply) return reject(L, "unsupported");
     lua_pushvalue(L, callback);
     app.request = luaL_ref(L, LUA_REGISTRYINDEX);
+    app.structured = name && !strncmp(name, "data.", 5);
     if (remote || (provider && provider->async_ops)) {
         app.job = remote ? remote->begin(name, text, text_len) : provider->async_ops->begin();
         if (!app.job) {
@@ -144,6 +149,25 @@ static bool due(void)
 {
     return app.request != LUA_NOREF && lv_tick_elaps(app.requested_at) >= (app.provider || app.job ? 1U : 250U);
 }
+static void release_job(void);
+static void push_node(lua_State *L, const cJSON *v)
+{
+    if (cJSON_IsBool(v)) lua_pushboolean(L, cJSON_IsTrue(v));
+    else if (cJSON_IsString(v)) lua_pushstring(L, v->valuestring);
+    else if (cJSON_IsNumber(v)) {
+        double n = v->valuedouble;
+        if (n >= -2147483648.0 && n <= 2147483647.0 && n == (int32_t)n) lua_pushinteger(L, (int32_t)n);
+        else lua_pushnumber(L, n);
+    } else {
+        lua_newtable(L);
+        int index = 0;
+        for (const cJSON *child = v->child; child; child = child->next) {
+            push_node(L, child);
+            if (child->string) lua_setfield(L, -2, child->string);
+            else lua_rawseti(L, -2, ++index);
+        }
+    }
+}
 static void reply_snapshot(lua_State *L, const terminal_snapshot_t *data, const char *error)
 {
     if (data->count > sizeof(data->fields) / sizeof(data->fields[0])) error = "overflow";
@@ -155,7 +179,8 @@ static void reply_snapshot(lua_State *L, const terminal_snapshot_t *data, const 
         lua_pushnil(L);
         lua_pushstring(L, error);
     } else {
-        lua_createtable(L, 0, (int)data->count);
+        if (data->object) push_node(L, data->object);
+        else lua_createtable(L, 0, (int)data->count);
         for (size_t i = 0; i < data->count; ++i) {
             const terminal_field_t *field = &data->fields[i];
             if (field->type == TERMINAL_BOOLEAN) lua_pushboolean(L, field->value != 0);
@@ -168,6 +193,8 @@ static void reply_snapshot(lua_State *L, const terminal_snapshot_t *data, const 
         }
         lua_pushnil(L);
     }
+    if (app.job) release_job();
+    app.provider = NULL;
     lua_call(L, 2, 0);
 }
 static int every(lua_State *L)
@@ -239,14 +266,12 @@ static int dispatch(lua_State *L)
         if (app.job) {
             bool (*poll)(void *, terminal_snapshot_t *, const char **) =
                 app.provider ? app.provider->async_ops->poll : app.host.remote->poll;
-            if (lv_tick_elaps(app.requested_at) >= 5000) error = "timeout";
+            if (lv_tick_elaps(app.requested_at) >= (app.structured ? 18000U : 5000U)) error = "timeout";
             else if (!poll(app.job, &data, &error)) return 0;
-            release_job();
         } else if (app.provider) error = app.provider->read(&data);
         lua_rawgeti(L, LUA_REGISTRYINDEX, app.request);
         luaL_unref(L, LUA_REGISTRYINDEX, app.request);
         app.request = LUA_NOREF;
-        app.provider = NULL;
         if (snapshot) reply_snapshot(L, &data, error);
         else {
             lua_pushstring(L, app.host.reply(app.sequence++));

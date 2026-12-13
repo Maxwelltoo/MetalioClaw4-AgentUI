@@ -92,6 +92,7 @@ class Service:
         self.cipher = AESGCM(key)
         self.lock = threading.Lock()
         self.sampler = sampler
+        self.sources = {}
         self.sample_lock = threading.Lock()
         self.sample = None
         self.expiry = 0
@@ -117,8 +118,10 @@ class Service:
     def device(self, request):
         version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
         payload = request[9:9+size]
-        if (version != 1 or op > 4 or (level > 100 and level != 255) or charging > 1 or
-                size > 128 or any(request[9+size:]) or (op != 3 and size)):
+        if (version != 1 or op > 5 or (level > 100 and level != 255) or charging > 1 or
+                size > 128 or any(request[9+size:]) or (op not in (3,5) and size)):
+            return DENIED, b''
+        if op == 5 and payload not in self.sources:
             return DENIED, b''
         if op == 3:
             try:
@@ -137,6 +140,9 @@ class Service:
                 self.inbox.append(payload)
             if op == 4:
                 return (OK, self.outbox.popleft()) if self.outbox else (EMPTY, b'')
+        if op == 5:
+            source = self.sources.get(payload)
+            return source.get() if source else (DENIED, b'')
         if op == 1:
             return self.metrics()
         if op == 2:
@@ -151,7 +157,10 @@ class Service:
         nonce = packet[:12]
         request = self.cipher.decrypt(nonce, packet[12:], challenge)
         status, payload = self.device(request)
-        response = (bytes((1, request[1], status, len(payload))) + payload).ljust(144, b'\x00')
+        if request[1] == 5:
+            response = (struct.pack('!BBBH', 1, 5, status, len(payload)) + payload).ljust(3077, b'\x00')
+        else:
+            response = (bytes((1, request[1], status, len(payload))) + payload).ljust(144, b'\x00')
         reply_nonce = secrets.token_bytes(12)
         conn.settimeout(2)
         conn.sendall(reply_nonce + self.cipher.encrypt(reply_nonce, response, challenge + nonce))
@@ -230,6 +239,10 @@ def serve():
     os.umask(0o077)
     address, key = configuration()
     service = Service(key)
+    base = Path(__file__).resolve().parent
+    sys.path.insert(0, str(base))
+    from sources import registry
+    service.sources = {name.encode(): src for name, src in registry(base/'collectors').items()}
     path = socket_path()
     with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as local:
         tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
