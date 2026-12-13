@@ -14,7 +14,15 @@ typedef struct {
 typedef struct {
     terminal_field_t fields[12];
     size_t count;
+    char text[129]; // Optional NUL-terminated UTF-8 result
 } terminal_snapshot_t;
+// begin must copy text before returning. A missing argument is NULL, 0.
+typedef struct {
+    bool (*subscribe)(const char *name, bool enabled);
+    void *(*begin)(const char *name, const char *text, size_t len);
+    bool (*poll)(void *job, terminal_snapshot_t *out, const char **error);
+    void (*release)(void *job);
+} terminal_remote_t;
 // UI-thread hooks. begin returns a job owned by this session, or NULL if busy.
 // poll copies the completed result. release must never wait for the worker.
 typedef struct {

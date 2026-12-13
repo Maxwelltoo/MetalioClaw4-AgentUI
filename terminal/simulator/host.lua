@@ -9,21 +9,36 @@ lv.init = function(...)
     return result
 end
 local pending, exiting, count = nil, false, 0
-local timer
+local timer, subscribed, message
 package.loaded.terminal = {
     every = function(ms, callback)
         if timer or ms < 1000 or ms > 60000 then return false, 'invalid timer' end
         timer = {ms=ms, callback=callback, due=system.millis()+ms}
         return true
     end,
-    request = function(name, callback)
-        if type(name) == 'function' then callback, name = name, nil end
-        if pending or exiting then return false, 'busy' end
-        if name and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' and name ~= 'nas.status' then return false, 'unsupported' end
-        pending = {name=name, callback=callback, due=system.millis()+250}
+    subscribe = function(name, ...)
+        if exiting then return false, 'busy' end
+        if name ~= 'nas.status' or select('#', ...) ~= 0 then return false, 'unsupported' end
+        subscribed=true
         return true
     end,
-    exit = function() exiting=true; pending=nil; return true end
+    request = function(...)
+        local argc=select('#', ...)
+        local name, text, callback=...
+        if argc == 1 then callback,name=name,nil
+        elseif argc == 2 then callback,text=text,nil end
+        if argc>3 or type(callback)~='function' then return false, 'invalid_argument' end
+        if pending or exiting then return false, 'busy' end
+        if name == 'session.send' then
+            if type(text)~='string' or #text<1 or #text>128 or text:find('%z') or not utf8.len(text) then
+                return false, 'invalid_argument'
+            end
+        elseif argc==3 then return false, 'invalid_argument' end
+        if argc>1 and name ~= 'session.send' and name ~= 'session.recv' and name ~= 'rpc.system.uptime' and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' and name ~= 'nas.status' then return false, 'unsupported' end
+        pending = {name=name, text=text, callback=callback, due=system.millis()+250}
+        return true
+    end,
+    exit = function() exiting=true; pending=nil; subscribed=false; return true end
 }
 dofile('/app/main.lua')
 while not exiting do
@@ -33,9 +48,20 @@ while not exiting do
         timer.callback()
     end
     if pending and system.millis() >= pending.due then
-        local callback, name = pending.callback, pending.name
+        local callback, name, text = pending.callback, pending.name, pending.text
         pending = nil
-        if name == 'nas.status' then
+        if name == 'session.send' then
+            message=text
+            callback({simulated=true}, nil)
+        elseif name == 'session.recv' then
+            local value=message
+            message=nil
+            if value then callback({text=value, simulated=true}, nil) else callback(nil,'empty') end
+        elseif name == 'rpc.system.uptime' then
+            callback({seconds=system.millis()//1000, simulated=true}, nil)
+        elseif name == 'nas.status' and not subscribed then
+            callback(nil, 'offline')
+        elseif name == 'nas.status' then
             callback({cpu=36,memory=68,vol1=7,vol2=61,hours=13,running=16,total=22,
                       unhealthy=0,failed=1,jobs=0,age_s=0,simulated=true}, nil)
             print('NAS_SIMULATED')

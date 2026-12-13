@@ -43,8 +43,75 @@ static const char *device(terminal_snapshot_t *out) {
     out->fields[out->count++] = (terminal_field_t){"storage", 1, TERMINAL_BOOLEAN};
     return NULL;
 }
-static int nas_reads;
+static int nas_reads, subscribed, unsubscribed, started, ended;
+static bool subscribe(const char *name, bool enable) {
+    CHECK(!strcmp(name, "nas.status"));
+    if (enable) ++subscribed; else ++unsubscribed;
+    CHECK(subscribed - unsubscribed == (int)enable);
+    return true;
+}
+static int op;
+static bool bad_text;
+static void *remote_begin(const char *name, const char *text, size_t n) {
+    CHECK(started == ended);
+    if (!strcmp(name, "session.send")) {
+        CHECK(text && n == 128 && !memcmp(text, "你好", 6));
+        op = 1;
+    } else {
+        CHECK(!text && !n);
+        if (!strcmp(name, "session.recv")) op = 2;
+        else { CHECK(!strcmp(name, "rpc.system.uptime")); op = 3; }
+    }
+    ++started;
+    return &op;
+}
+static bool remote_poll(void *job, terminal_snapshot_t *out, const char **error) {
+    CHECK(job == &op && !*error && started == ended + 1);
+    if (bad_text) memset(out->text, 'x', sizeof(out->text));
+    else if (op == 2) strcpy(out->text, "你好🌐");
+    if (op == 3) out->fields[out->count++] = (terminal_field_t){"seconds", 75, TERMINAL_INTEGER};
+    return true;
+}
+static void remote_release(void *job) { CHECK(job == &op && ++ended == started); }
+static void test_remote(lv_obj_t *parent, const terminal_host_t *host) {
+    const char script[] =
+        "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
+        "local cb=function() error('unexpected') end;"
+        "assert(not t.subscribe('other'));assert(t.subscribe('nas.status'));assert(t.subscribe('nas.status'));"
+        "assert(not t.request('session.recv','x',cb));assert(not t.request('session.send',cb));"
+        "assert(not t.request('battery.read','x',cb));assert(not t.request('session.recv\\0x',cb));"
+        "local text='你好';for i=1,122 do text=text..'a' end;"
+        "for _,x in ipairs({false,7,'',text..'a','a\\0b','\\x80','\\xc0\\x80','\\xe0\\x80\\x80',"
+        "'\\xed\\xa0\\x80','\\xf4\\x90\\x80\\x80','\\xf0\\x90','\\xc2x'}) do "
+        "local ok,err=t.request('session.send',x,cb);assert(not ok and err=='invalid_argument') end;"
+        "assert(t.request('session.send',text,function(d,e) assert(not e and d and not d.text);"
+        "assert(t.request('session.recv',function(v,r) assert(not r and v.text=='你好🌐');"
+        "assert(t.request('rpc.system.uptime',function(u,err) assert(not err and u.seconds==75);t.exit() end)) end)) end));"
+        "local ok,e=t.request('battery.read',cb);assert(not ok and e=='busy')";
+    CHECK(terminal_bindings_start(parent, script, strlen(script), host, NULL, 0));
+    terminal_bindings_stop(); terminal_bindings_stop();
+    CHECK(ended == 1 && unsubscribed == 1 && !blocks);
+    CHECK(terminal_bindings_start(parent, script, strlen(script), host, NULL, 0));
+    for (int n = 0; n < 3; ++n) { lv_tick_inc(20); lv_timer_handler(); }
+    CHECK(ended == 4 && unsubscribed == 2 && !blocks && !*terminal_bindings_error());
+    const char timeout[] = "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
+        "assert(t.request('session.recv',function(v,e) assert(not v and e=='timeout');t.exit() end))";
+    CHECK(terminal_bindings_start(parent, timeout, strlen(timeout), host, NULL, 0));
+    lv_tick_inc(5000); lv_timer_handler();
+    CHECK(ended == 5 && !blocks && !*terminal_bindings_error());
+    bad_text = true;
+    const char invalid[] = "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
+        "assert(t.request('session.recv',function(v,e) assert(not v and e=='invalid_text');t.exit() end))";
+    CHECK(terminal_bindings_start(parent, invalid, strlen(invalid), host, NULL, 0));
+    lv_tick_inc(20); lv_timer_handler();
+    CHECK(ended == 6 && !blocks && !*terminal_bindings_error());
+    bad_text = false;
+    const char broken[] = "assert(require('terminal').subscribe('nas.status'));error('boot')";
+    CHECK(!terminal_bindings_start(parent, broken, strlen(broken), host, NULL, 0));
+    CHECK(unsubscribed == 3 && !blocks);
+}
 static const char *nas(terminal_snapshot_t *out) {
+    CHECK(subscribed == unsubscribed + 1);
     if (++nas_reads == 1) return "offline";
     if (nas_reads == 3) return "stale";
     out->fields[out->count++] = (terminal_field_t){"age_s", 3, TERMINAL_INTEGER};
@@ -61,7 +128,7 @@ int main(int argc, char **argv) {
     const terminal_async_t ops = {begin, poll_job, release};
     const terminal_capability_t providers[] = {{"battery.read", battery, NULL},
         {"device.info", device, NULL}, {"storage.info", NULL, &ops}, {"nas.status", nas, NULL}};
-    const terminal_host_t host = {resize, respond, providers, 4};
+    terminal_host_t host = {.resize=resize, .reply=respond, .capabilities=providers, .count=4};
     const char script[] = "local lv=require('lvgl');lv.init();local s=lv.create_screen();s:load();"
         "assert(require('terminal').request(function(v) assert(v=='host response') end))";
     for (int i = 0; i < 30; ++i) {
@@ -112,6 +179,13 @@ int main(int argc, char **argv) {
     CHECK(terminal_bindings_start(parent, timeout, strlen(timeout), &host, NULL, 0));
     lv_tick_inc(5100); lv_timer_handler();
     CHECK(released == 3 && polls == 0 && !blocks && !*terminal_bindings_error());
+    const char legacy[] = "local t=require('terminal');assert(not t.subscribe('nas.status'));"
+        "assert(not t.request('session.recv',function() end));t.exit()";
+    CHECK(terminal_bindings_start(parent, legacy, strlen(legacy), &host, NULL, 0));
+    CHECK(!blocks);
+    const terminal_remote_t remote = {subscribe, remote_begin, remote_poll, remote_release};
+    host.remote = &remote;
+    test_remote(parent, &host);
     for (int i = 1; i < argc; ++i) {
         FILE *file = fopen(argv[i], "rb");
         CHECK(file);
@@ -132,6 +206,7 @@ int main(int argc, char **argv) {
         terminal_bindings_stop();
         CHECK(!blocks && !lv_obj_get_child_count(parent));
     }
+    CHECK(subscribed == unsubscribed);
     lv_deinit();
     return 0;
 }

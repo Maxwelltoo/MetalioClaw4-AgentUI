@@ -20,7 +20,7 @@ typedef struct {
     int periodic;
     const terminal_capability_t *provider;
     void *job;
-    bool exit_requested, closing;
+    bool exit_requested, closing, subscribed;
     size_t used;
     const char *source;
     size_t length;
@@ -65,28 +65,71 @@ static int reject(lua_State *L, const char *reason)
     lua_pushstring(L, reason);
     return 2;
 }
+static bool valid_text(const char *text, size_t len)
+{
+    if (!len || len > 128) return false;
+    const unsigned char *p = (const unsigned char *)text, *end = p + len;
+    while (p < end) {
+        unsigned c = *p++;
+        if (!c) return false;
+        if (c < 0x80) continue;
+        if (c < 0xc2 || c > 0xf4) return false;
+        int n = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        if (end - p < n) return false;
+        // Exclude overlong sequences, surrogates and values beyond U+10FFFF.
+        if ((c == 0xe0 && *p < 0xa0) || (c == 0xed && *p >= 0xa0) ||
+            (c == 0xf0 && *p < 0x90) || (c == 0xf4 && *p >= 0x90)) return false;
+        while (n--) if ((*p++ & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
+static int subscribe(lua_State *L)
+{
+    size_t len;
+    const char *name = luaL_checklstring(L, 1, &len);
+    if (app.exit_requested) return reject(L, "busy");
+    if (lua_gettop(L) != 1 || len != sizeof("nas.status") - 1 || memcmp(name, "nas.status", len)
+        || !app.host.remote || !app.host.remote->subscribe) return reject(L, "unsupported");
+    if (!app.subscribed) app.subscribed = app.host.remote->subscribe("nas.status", true);
+    return app.subscribed ? ok(L) : reject(L, "busy");
+}
 static int request(lua_State *L)
 {
     const terminal_capability_t *provider = NULL;
-    int callback = lua_isfunction(L, 1) ? 1 : 2;
-    luaL_checktype(L, callback, LUA_TFUNCTION);
+    const terminal_remote_t *remote = NULL;
+    const char *name = NULL, *text = NULL;
+    size_t text_len = 0;
+    int callback = lua_gettop(L);
+    if (callback < 1 || callback > 3 || !lua_isfunction(L, callback)) return reject(L, "invalid_argument");
     if (app.exit_requested || app.request != LUA_NOREF) return reject(L, "busy");
-    if (callback == 2) {
+    if (callback > 1) {
         size_t len;
-        const char *name = luaL_checklstring(L, 1, &len);
-        for (size_t i = 0; i < app.host.count; ++i) {
-            const terminal_capability_t *entry = &app.host.capabilities[i];
-            if ((entry->read || entry->async_ops) && strlen(entry->name) == len && !memcmp(entry->name, name, len)) {
-                provider = entry;
-                break;
+        name = luaL_checklstring(L, 1, &len);
+        if (memchr(name, 0, len)) return reject(L, "unsupported");
+        bool send = !strcmp(name, "session.send");
+        if (send) {
+            if (callback != 3 || lua_type(L, 2) != LUA_TSTRING) return reject(L, "invalid_argument");
+            text = lua_tolstring(L, 2, &text_len);
+            if (!valid_text(text, text_len)) return reject(L, "invalid_argument");
+        } else if (callback == 3) return reject(L, "invalid_argument");
+        if (send || !strcmp(name, "rpc.system.uptime") || !strcmp(name, "session.recv")) {
+            remote = app.host.remote;
+            if (!remote || !remote->begin || !remote->poll || !remote->release) return reject(L, "unsupported");
+        } else {
+            for (size_t i = 0; i < app.host.count; ++i) {
+                const terminal_capability_t *entry = &app.host.capabilities[i];
+                if ((entry->read || entry->async_ops) && !strcmp(entry->name, name)) {
+                    provider = entry;
+                    break;
+                }
             }
+            if (!provider) return reject(L, "unsupported");
         }
-        if (!provider) return reject(L, "unsupported");
     } else if (!app.host.reply) return reject(L, "unsupported");
     lua_pushvalue(L, callback);
     app.request = luaL_ref(L, LUA_REGISTRYINDEX);
-    if (provider && provider->async_ops) {
-        app.job = provider->async_ops->begin();
+    if (remote || (provider && provider->async_ops)) {
+        app.job = remote ? remote->begin(name, text, text_len) : provider->async_ops->begin();
         if (!app.job) {
             luaL_unref(L, LUA_REGISTRYINDEX, app.request);
             app.request = LUA_NOREF;
@@ -99,21 +142,29 @@ static int request(lua_State *L)
 }
 static bool due(void)
 {
-    return app.request != LUA_NOREF && lv_tick_elaps(app.requested_at) >= (app.provider ? 1U : 250U);
+    return app.request != LUA_NOREF && lv_tick_elaps(app.requested_at) >= (app.provider || app.job ? 1U : 250U);
 }
-static void reply_snapshot(lua_State *L, terminal_snapshot_t data, const char *error)
+static void reply_snapshot(lua_State *L, const terminal_snapshot_t *data, const char *error)
 {
-    if (data.count > sizeof(data.fields) / sizeof(data.fields[0])) error = "overflow";
+    if (data->count > sizeof(data->fields) / sizeof(data->fields[0])) error = "overflow";
+    if (!error && data->text[0]) {
+        const char *end = memchr(data->text, 0, sizeof(data->text));
+        if (!end || !valid_text(data->text, end - data->text)) error = "invalid_text";
+    }
     if (error) {
         lua_pushnil(L);
         lua_pushstring(L, error);
     } else {
-        lua_createtable(L, 0, (int)data.count);
-        for (size_t i = 0; i < data.count; ++i) {
-            const terminal_field_t *field = &data.fields[i];
+        lua_createtable(L, 0, (int)data->count);
+        for (size_t i = 0; i < data->count; ++i) {
+            const terminal_field_t *field = &data->fields[i];
             if (field->type == TERMINAL_BOOLEAN) lua_pushboolean(L, field->value != 0);
             else lua_pushinteger(L, field->value);
             lua_setfield(L, -2, field->key);
+        }
+        if (data->text[0]) {
+            lua_pushstring(L, data->text);
+            lua_setfield(L, -2, "text");
         }
         lua_pushnil(L);
     }
@@ -136,7 +187,7 @@ static bool periodic_due(void)
 }
 static int request_exit(lua_State *L) { app.exit_requested = true; return ok(L); }
 static const luaL_Reg terminal_api[] = {
-    {"every", every}, {"request", request}, {"exit", request_exit}, {NULL, NULL}
+    {"subscribe", subscribe}, {"every", every}, {"request", request}, {"exit", request_exit}, {NULL, NULL}
 };
 static int module(lua_State *L)
 {
@@ -161,6 +212,13 @@ static int boot(lua_State *L)
     return 0;
 }
 
+// A pending job without a local provider belongs to the remote transport.
+static void release_job(void)
+{
+    if (app.provider) app.provider->async_ops->release(app.job);
+    else app.host.remote->release(app.job);
+    app.job = NULL;
+}
 static int dispatch(lua_State *L)
 {
     if (app.queued) {
@@ -177,19 +235,19 @@ static int dispatch(lua_State *L)
     if (!app.exit_requested && due()) {
         terminal_snapshot_t data = {0};
         const char *error = NULL;
+        bool snapshot = app.provider || app.job;
         if (app.job) {
-            const terminal_async_t *ops = app.provider->async_ops;
+            bool (*poll)(void *, terminal_snapshot_t *, const char **) =
+                app.provider ? app.provider->async_ops->poll : app.host.remote->poll;
             if (lv_tick_elaps(app.requested_at) >= 5000) error = "timeout";
-            else if (!ops->poll(app.job, &data, &error)) return 0;
-            ops->release(app.job);
-            app.job = NULL;
+            else if (!poll(app.job, &data, &error)) return 0;
+            release_job();
         } else if (app.provider) error = app.provider->read(&data);
         lua_rawgeti(L, LUA_REGISTRYINDEX, app.request);
         luaL_unref(L, LUA_REGISTRYINDEX, app.request);
         app.request = LUA_NOREF;
-        const terminal_capability_t *provider = app.provider;
         app.provider = NULL;
-        if (provider) reply_snapshot(L, data, error);
+        if (snapshot) reply_snapshot(L, &data, error);
         else {
             lua_pushstring(L, app.host.reply(app.sequence++));
             lua_call(L, 1, 0);
@@ -222,7 +280,8 @@ void terminal_bindings_stop(void)
     if (app.closing || !app.L) return;
     app.closing = true;
     if (app.timer) lv_timer_delete(app.timer);
-    if (app.job) app.provider->async_ops->release(app.job);
+    if (app.job) release_job();
+    if (app.subscribed) app.host.remote->subscribe("nas.status", false);
     widgets_detach();
     lua_close(app.L);
     memset(&app, 0, sizeof(app));
