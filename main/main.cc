@@ -11,6 +11,9 @@
 #include "assets/lang_config.h"
 #include "i18n.h"
 #include "settings.h"
+#ifdef METALIO_BOARD_CHECKS
+#include "diagnostics/board_check.h"
+#endif
 #include "system_info.h"
 
 #define TAG "main"
@@ -37,7 +40,11 @@ extern "C" void app_main(void)
 #ifdef METALIO_M2
     {
         Settings wifi("network", true);
-        if (wifi.GetInt("type", 1) != 0) wifi.SetInt("type", 0);
+        int type = 0;
+#ifdef METALIO_BOARD_CHECKS
+        type = diagnostics::ConsumeCellularBoot();
+#endif
+        if (wifi.GetInt("type", -1) != type) wifi.SetInt("type", type);
     }
 #endif
     // UI locale from NVS (must run before first screen create).

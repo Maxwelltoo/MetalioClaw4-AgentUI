@@ -119,6 +119,7 @@ bool CheckSleep() {
     if (acquired && reply.load() != Reply::Pending && !StandbyView::IsActive() && PanelUp()) {
         while (passed < kRounds && RunRound()) {
             ++passed;
+            ESP_LOGI("BoardCheck", "awake round=%d", passed);
             // Let the power worker finish its peripheral callbacks between cycles.
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
@@ -129,6 +130,8 @@ bool CheckSleep() {
     return passed == kRounds;
 }
 
+static char last_reading[192] = "no samples";
+void ReportBattery() { ESP_LOGI("BoardCheck", "%s", last_reading); }
 bool CheckBattery() {
     const bool acquired = !busy.test_and_set();
     int count = 0;
@@ -160,12 +163,13 @@ bool CheckBattery() {
     // system draw. On USB, report signed battery flow without estimating input.
     const bool ok = count == kSamples && (usb || ma < 0);
     const int divisor = count ? count : 1;
-    ESP_LOGI("BoardCheck", "idle ok=%d source=%s samples=%d battery_mV=%d battery_mA=%d "
+    snprintf(last_reading, sizeof(last_reading), "idle ok=%d source=%s samples=%d battery_mV=%d battery_mA=%d "
              "battery_net_mW=%d draw_mW=%d (-1=unavailable)", ok,
              mixed ? "mixed" : !count ? "unknown" : usb ? "USB/VBUS" : "battery", count,
              static_cast<int>(mv / divisor), static_cast<int>(ma / divisor),
              static_cast<int>(uw / (1000 * divisor)),
              ok && !usb ? static_cast<int>(-uw / (1000 * divisor)) : -1);
+    ReportBattery();
     if (acquired) busy.clear();
     return ok;
 }

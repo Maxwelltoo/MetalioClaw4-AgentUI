@@ -1,4 +1,7 @@
 #include "m2_wifi.h"
+#ifdef METALIO_BOARD_CHECKS
+#include "diagnostics/board_check.h"
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -116,6 +119,9 @@ void PairTask(void*) {
             chunk[i] = 0;
             if (ch == '\n') {
                 if (used && line[used - 1] == '\r') --used;
+#ifdef METALIO_BOARD_CHECKS
+                if (!discard) diagnostics::AcceptCommand(line, used);
+#endif
                 const bool accepted = !discard && Accept(line, used);
                 Clear(line, sizeof(line));
                 used = 0;

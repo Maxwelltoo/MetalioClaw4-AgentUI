@@ -1,6 +1,9 @@
 #include "application.h"
 #ifdef METALIO_M2
 #include "display/agent_ui/apps/terminal/m2_server.h"
+#ifdef METALIO_BOARD_CHECKS
+#include "diagnostics/board_check.h"
+#endif
 #endif
 #include "board.h"
 #include "display.h"
@@ -830,6 +833,12 @@ void Application::Start() {
 // #endif
 
 #ifdef METALIO_M2
+#ifdef METALIO_BOARD_CHECKS
+    if (diagnostics::StartCellularBoot()) {
+        SetDeviceState(kDeviceStateIdle);
+        return;
+    }
+#endif
     agent_ui::StartM2Server();
     SetDeviceState(kDeviceStateIdle);
     return;
