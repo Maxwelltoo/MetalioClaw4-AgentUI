@@ -72,8 +72,17 @@ async def main():
             finally:
                 server.close()
                 await server.wait_closed()
+                group=c.proc.pid if c.proc else None
                 await c.stop()
                 c.db.close()
+                # Codex can briefly finish populating its skill cache after Node exits.
+                # Keep the private directory alive until all inherited workers exit.
+                for _ in range(50):
+                    if not group: break
+                    try: os.killpg(group,0)
+                    except ProcessLookupError: break
+                    await asyncio.sleep(.1)
+                await asyncio.sleep(.5)
     print('isolated directory removed',not root.exists())
 
 
