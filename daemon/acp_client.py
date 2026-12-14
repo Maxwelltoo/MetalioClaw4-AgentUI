@@ -139,7 +139,13 @@ class Client:
         if msg['method']!='session/update' or not ref or ref not in self.tasks: return
         u=params['update']; kind=u['sessionUpdate']
         if kind=='agent_message_chunk' and u['content']['type']=='text':
-            self.event(ref,'agent',u['content']['text'])
+            chunk=u['content']['text']
+            # Codex ACP emits a separate metadata notice for custom model aliases.
+            # Keep this visible but never read it aloud as part of the model answer.
+            if (chunk.lower().lstrip().startswith('warning: model metadata for ') and
+                    'defaulting to fallback metadata' in chunk.lower() and len(chunk)<256):
+                self.event(ref,'notice',chunk)
+            else: self.event(ref,'agent',chunk)
         elif kind in ('tool_call','tool_call_update'):
             tag='tool:'+u['toolCallId']
             old=self.db.execute('SELECT body FROM events WHERE ref=? AND tag=?',(ref,tag)).fetchone()

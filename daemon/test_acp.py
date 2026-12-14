@@ -90,6 +90,55 @@ class ACP(unittest.IsolatedAsyncioTestCase):
         await route(c,'cancel '+ref);await c.tasks[ref]
         self.assertEqual((await route(c,'read '+ref+' 0'))['state'],'cancelled')
 
+    async def test_named_loopback(self):
+        import tomllib
+        from conversation import configure_gateway
+        home=Path(self.tmp.name);original=home/'.codex';original.mkdir()
+        run=home/'run';run.mkdir()
+        settings=original/'config.toml'
+        spec='model="example"\nmodel_provider="local"\n[model_providers.local]\nbase_url="http://127.0.0.1:1234/v1"\nexperimental_bearer_token="fixture"\nhttp_headers={"Example"="test"}\n'
+        settings.write_text(spec)
+        configure_gateway(home,run,home)
+        provider=tomllib.loads((run/'config.toml').read_text())['model_providers']['metalio_loopback']
+        self.assertFalse(provider['requires_openai_auth']);self.assertEqual(provider['http_headers'],{'Example':'test'})
+        self.assertFalse((run/'auth.json').exists())
+        settings.write_text(spec.replace('127.0.0.1','example.org'))
+        with self.assertRaises(ValueError):configure_gateway(home,run,home)
+
+    async def test_fragments(self):
+        c=self.c;ref=await c.new()
+        op=(await route(c,'window '+ref+' -1'))['op']
+        head=f'part {ref} {op} '
+        with self.assertRaises(ValueError): await route(c,head+'1 1 incomplete')
+        for _ in range(2):
+            for i in range(9):
+                line=head+f'{i} 0 '+'甲'*28
+                self.assertLessEqual(len(line.encode()),128)
+                self.assertEqual((await route(c,line))['part'],i)
+            self.assertFalse(c.tasks)
+        last=await route(c,head+'9 1 终点')
+        self.assertIn('终点',last['blocks'][-1])
+        self.assertEqual(c.history(ref)[0]['body'],'甲'*252+'终点')
+        await self.wait(ref);c.cancel(ref);await c.tasks[ref]
+        await route(c,head+'0 1 retry')
+        self.assertFalse(c.tasks)
+        for i in range(80): c.event(ref,'agent',f'第{i}行\n')
+        tail=await route(c,'window '+ref+' -1')
+        prev=await route(c,'window '+ref+' '+str(tail['first']-2))
+        self.assertEqual(prev['blocks'][2:],tail['blocks'][:2])
+        self.assertIn('第79行',tail['blocks'][-1])
+
+    async def test_flow_layout(self):
+        c=self.c;ref=await c.new()
+        text='Please keep the keyboard and these words together. 你好吗？'
+        for ch in text: c.event(ref,'agent',ch)
+        result=await route(c,'window '+ref+' -1')
+        self.assertEqual(result['blocks'],['助手  /  '+text])
+        c.event(ref,'agent','测试🌐'*300+'End')
+        result=await route(c,'window '+ref+' -1')
+        self.assertTrue(result['blocks'][-1].endswith('End'))
+        self.assertTrue(all(len(s.encode())<=480 for s in result['blocks']))
+
     async def test_long_pages(self):
         from sources import pack
         c=self.c;ref=await c.new()

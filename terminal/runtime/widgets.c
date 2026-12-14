@@ -10,7 +10,7 @@
 
 #define OBJ_META "terminal.widget"
 enum { MAX_WIDGETS = 32 };
-typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA } kind_t;
+typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER } kind_t;
 typedef struct {
     lv_obj_t *obj, *text;
     kind_t kind;
@@ -52,7 +52,7 @@ static widget_t *check(lua_State *L)
 static int32_t pixel(lua_State *L, int idx, bool dimension)
 {
     lua_Integer v = luaL_checkinteger(L, idx);
-    if (v < (dimension ? 1 : -4096) || v > 4096) luaL_error(L, "invalid coordinate");
+    if (v < (dimension ? 1 : -1048576) || v > 1048576) luaL_error(L, "invalid coordinate");
     return (int32_t)v;
 }
 
@@ -107,8 +107,9 @@ static int get_text(lua_State *L)
 static int make_widget(lua_State *L, kind_t kind)
 {
     widget_t *parent = check(L);
-    if (parent->kind != SCREEN || ui.count >= MAX_WIDGETS)
-        return luaL_error(L, "expected screen parent and available widget slot");
+    bool child = parent->kind == CONTAINER && (kind == LABEL || kind == BUTTON);
+    if ((!child && parent->kind != SCREEN) || ui.count >= MAX_WIDGETS)
+        return luaL_error(L, "invalid widget parent or no available slot");
     if (lua_isnoneornil(L, 2)) { lua_settop(L, 1); lua_newtable(L); }
     luaL_checktype(L, 2, LUA_TTABLE);
     int32_t xywh[] = {0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT};
@@ -118,6 +119,12 @@ static int make_widget(lua_State *L, kind_t kind)
         if (!lua_isnil(L, -1)) xywh[i] = pixel(L, -1, i >= 2);
         lua_pop(L, 1);
     }
+    if (kind == CONTAINER) {
+        lua_getfield(L, 2, "scroll");
+        if (strcmp(text_arg(L, -1), "vertical") || xywh[2] == LV_SIZE_CONTENT || xywh[3] == LV_SIZE_CONTENT)
+            return luaL_error(L, "expected vertical viewport with width and height");
+        lua_pop(L, 1);
+    }
     lua_getfield(L, 2, "text");
     const char *text = lua_isnil(L, -1) ? "" : text_arg(L, -1);
     widget_t *w = &ui.widgets[ui.count++];
@@ -125,14 +132,26 @@ static int make_widget(lua_State *L, kind_t kind)
     luaL_setmetatable(L, OBJ_META);
     w->kind = kind;
     w->click = LUA_NOREF;
-    lv_obj_t *obj = kind == TEXTAREA ? lv_textarea_create(parent->obj) : kind == BUTTON ? lv_button_create(parent->obj) : lv_label_create(parent->obj);
+    lv_obj_t *obj = kind == CONTAINER ? lv_obj_create(parent->obj) :
+                    kind == TEXTAREA ? lv_textarea_create(parent->obj) :
+                    kind == BUTTON ? lv_button_create(parent->obj) : lv_label_create(parent->obj);
     if (!obj) return luaL_error(L, "widget allocation failed");
     w->obj = obj;
     if (!lv_obj_add_event_cb(obj, deleted, LV_EVENT_DELETE, w))
         return luaL_error(L, "delete listener allocation failed");
+    if (kind == CONTAINER) {
+        lv_obj_set_style_pad_all(obj, 0, 0);
+        lv_obj_set_style_border_width(obj, 0, 0);
+        lv_obj_set_style_radius(obj, 0, 0);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_MOMENTUM);
+        lv_obj_set_scroll_dir(obj, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_ACTIVE);
+    }
     lv_obj_set_style_text_font(obj, lv_obj_get_style_text_font(parent->obj, LV_PART_MAIN), 0);
     lv_obj_set_pos(obj, xywh[0], xywh[1]);
     lv_obj_set_size(obj, xywh[2], xywh[3]);
+    if (kind == CONTAINER) return 1;
     /* Adapted from ESP-Claw lua_lvgl_core_widgets.c:262-269. */
     if (kind == TEXTAREA) {
         lv_textarea_set_max_length(obj, 256);
@@ -154,6 +173,7 @@ static int make_widget(lua_State *L, kind_t kind)
     }
     return 1;
 }
+static int container_new(lua_State *L) { return make_widget(L, CONTAINER); }
 static int textarea_new(lua_State *L) { return make_widget(L, TEXTAREA); }
 static int label_new(lua_State *L) { return make_widget(L, LABEL); }
 static int button_new(lua_State *L) { return make_widget(L, BUTTON); }
@@ -162,7 +182,8 @@ static int set_text(lua_State *L)
     widget_t *w = check(L);
     if (w->kind == TEXTAREA) { lv_textarea_set_text(w->obj, text_arg(L, 2)); return ok(L); }
     if (!w->text) return luaL_error(L, "expected text widget");
-    lv_label_set_text(w->text, text_arg(L, 2));
+    const char *text = text_arg(L, 2);
+    if (strcmp(lv_label_get_text(w->text), text)) lv_label_set_text(w->text, text);
     return ok(L);
 }
 static int set_pos(lua_State *L)
@@ -174,9 +195,63 @@ static int set_pos(lua_State *L)
 static int set_size(lua_State *L)
 {
     widget_t *w = check(L);
-    lv_obj_set_size(w->obj, pixel(L, 2, true), pixel(L, 3, true));
+    bool automatic = w->kind == LABEL && lua_type(L, 3) == LUA_TSTRING && !strcmp(text_arg(L, 3), "auto");
+    lv_obj_set_size(w->obj, pixel(L, 2, true), automatic ? LV_SIZE_CONTENT : pixel(L, 3, true));
     return ok(L);
 }
+static int height(lua_State *L)
+{
+    lv_obj_t *obj = check(L)->obj;
+    lv_obj_update_layout(obj);
+    lua_pushinteger(L, lv_obj_get_height(obj));
+    return 1;
+}
+static lv_obj_t *viewport(lua_State *L)
+{
+    widget_t *w = check(L);
+    if (w->kind != CONTAINER) luaL_error(L, "expected container");
+    lv_obj_update_layout(w->obj);
+    return w->obj;
+}
+static int scrolling(lua_State *L)
+{
+    lua_pushboolean(L, lv_obj_is_scrolling(viewport(L)));
+    return 1;
+}
+static int scroll_y(lua_State *L)
+{
+    lua_pushinteger(L, lv_obj_get_scroll_y(viewport(L)));
+    return 1;
+}
+static int scroll_remaining(lua_State *L)
+{
+    int32_t bottom = lv_obj_get_scroll_bottom(viewport(L));
+    lua_pushinteger(L, LV_MAX(0, bottom));
+    return 1;
+}
+static int content_height(lua_State *L)
+{
+    lv_obj_t *obj = viewport(L);
+    /* LVGL's content height is the viewport. The signed bottom gap also
+       accounts for empty space when the children are shorter than it. */
+    lua_pushinteger(L, lv_obj_get_content_height(obj) + lv_obj_get_scroll_y(obj) + lv_obj_get_scroll_bottom(obj));
+    return 1;
+}
+static int scroll_position(lua_State *L, bool bottom)
+{
+    lv_obj_t *obj = viewport(L);
+    int32_t y = lv_obj_get_scroll_y(obj);
+    int32_t end = y + lv_obj_get_scroll_bottom(obj);
+    if (end < 0) end = 0;
+    lua_Integer requested = bottom ? end : luaL_checkinteger(L, 2);
+    int32_t target = requested < 0 ? 0 : requested > end ? end : (int32_t)requested;
+    /* A polling callback must never cancel an active drag or throw. */
+    if (lv_obj_is_scrolling(obj)) { lua_pushboolean(L, 0); return 1; }
+    if (y != target) lv_obj_scroll_to_y(obj, target, LV_ANIM_OFF);
+    return ok(L);
+}
+static int scroll_to(lua_State *L) { return scroll_position(L, false); }
+static int scroll_to_bottom(lua_State *L) { return scroll_position(L, true); }
 static int on(lua_State *L)
 {
     widget_t *w = check(L);
@@ -213,11 +288,14 @@ static int set_style(lua_State *L)
 static const luaL_Reg methods[] = {
     {"set_style", set_style}, {"get_text", get_text}, {"focus", focus},
     {"set_pos", set_pos}, {"set_size", set_size}, {"set_text", set_text},
+    {"height", height}, {"content_height", content_height}, {"scrolling", scrolling},
+    {"scroll_to", scroll_to}, {"scroll_to_bottom", scroll_to_bottom},
+    {"scroll_y", scroll_y}, {"scroll_remaining", scroll_remaining},
     {"load", load_screen}, {"on", on}, {NULL, NULL}
 };
 static const luaL_Reg ui_api[] = {
     {"init", init}, {"create_screen", create_screen}, {"label", label_new},
-    {"button", button_new}, {"textarea", textarea_new}, {NULL, NULL}
+    {"button", button_new}, {"textarea", textarea_new}, {"container", container_new}, {NULL, NULL}
 };
 void widgets_register(lua_State *L)
 {

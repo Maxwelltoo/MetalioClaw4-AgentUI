@@ -11,17 +11,30 @@ from urllib.parse import urlsplit
 def configure_gateway(root, runtime, home):
     original=home/'.codex'
     settings=tomllib.loads((original/'config.toml').read_text())
-    url=urlsplit(settings['openai_base_url'])
+    provider=settings.get('model_provider','openai')
+    named=provider!='openai'
+    spec=settings.get('model_providers',{}).get(provider,{}) if named else {}
+    endpoint=spec.get('base_url','') if named else settings['openai_base_url']
+    url=urlsplit(endpoint)
     if (url.hostname not in ('localhost','127.0.0.1','::1') or url.scheme not in ('http','https')
-            or url.username or url.password or url.query or url.fragment
-            or settings.get('model_provider','openai')!='openai' or 'profile' in settings):
+            or url.username is not None or url.password is not None or url.query or url.fragment
+            or 'profile' in settings or spec.get('wire_api','responses')!='responses'
+            or (named and not spec.get('experimental_bearer_token'))):
         raise ValueError('unsupported gateway')
     # RuntimeDirectory is private to this service. Only session history persists.
     config=dict(model=settings['model'],model_provider='metalio_loopback',sandbox_mode='read-only',
                 approval_policy='on-request',web_search='disabled',cli_auth_credentials_store='file')
-    (runtime/'config.toml').write_text(''.join(f'{k} = {json.dumps(v)}\n' for k,v in config.items()) +
-        '[model_providers.metalio_loopback]\nname = "Local gateway"\nwire_api = "responses"\nrequires_openai_auth = true\nbase_url = '+json.dumps(settings['openai_base_url'])+'\n')
-    (runtime/'auth.json').write_bytes((original/'auth.json').read_bytes())
+    quote=lambda v: json.dumps(v,ensure_ascii=False)
+    local=dict(name='Local gateway',wire_api='responses',base_url=endpoint,requires_openai_auth=not named)
+    if named: local['experimental_bearer_token']=spec['experimental_bearer_token']
+    config_text=''.join(f'{k} = {quote(v)}\n' for k,v in config.items())+'[model_providers.metalio_loopback]\n'
+    config_text+=''.join(f'{k} = {quote(v)}\n' for k,v in local.items())
+    if spec.get('http_headers'):
+        config_text+='[model_providers.metalio_loopback.http_headers]\n'
+        config_text+=''.join(f'{quote(k)} = {quote(v)}\n' for k,v in spec['http_headers'].items())
+    tomllib.loads(config_text)
+    (runtime/'config.toml').write_text(config_text)
+    if not named: (runtime/'auth.json').write_bytes((original/'auth.json').read_bytes())
     sessions=root/'sessions'
     sessions.mkdir(exist_ok=True,mode=0o700)
     link=runtime/'sessions'
@@ -33,7 +46,7 @@ def configure_gateway(root, runtime, home):
 def pages(c,ref):
     # Conservative width even for wide glyphs and hard line breaks. Preserve chunk boundaries only for roles.
     out=[];lines=[];line='';width=0;last=None
-    labels={'user':'我','agent':'助手','tool':'工具','plan':'进度','error':'错误'}
+    labels={'user':'我','agent':'助手','tool':'工具','plan':'进度','error':'错误','notice':'提示'}
     def flush():
         nonlocal line,width,lines
         lines.append(line);line='';width=0
@@ -41,6 +54,7 @@ def pages(c,ref):
             out.append('\n'.join(lines));lines=[]
     for kind,body in c.db.execute('SELECT kind,body FROM events WHERE ref=? ORDER BY seq',(ref,)):
         if kind not in labels: continue
+        if kind=='notice': body='模型使用默认能力配置'
         if kind!='agent' or last!='agent':
             if line: flush()
             line=labels[kind]+'  /  ';width=10
@@ -74,7 +88,84 @@ def token(value):
     return 'device:'+value
 
 
+def blocks(c,ref):
+    # The client measures glyphs. Split only at transport boundaries and preserve hard breaks.
+    labels={'user':'我','agent':'助手','tool':'工具','plan':'进度','error':'错误','notice':'提示'}
+    result=[];chunk='';last=None;used=0;breaks=0
+    for kind,body in c.db.execute('SELECT kind,body FROM events WHERE ref=? ORDER BY seq',(ref,)):
+        if kind not in labels: continue
+        if kind=='notice': body='模型使用默认能力配置'
+        if kind!='agent' or last!='agent':
+            body=('\n' if last and not chunk.endswith('\n') else '')+labels[kind]+'  /  '+body
+        last=kind
+        for ch in body:
+            if ch=='\r': continue
+            if ch!='\n' and not ch.isprintable(): ch=' '
+            cost=2 if ch in ('\n','"','\\') else len(ch.encode())
+            if used+cost>480 or breaks>=8:
+                cut=max(chunk.rfind(delim) for delim in ('\n',' ','。','，','！','？'))+1
+                if cut<len(chunk)*0.65: cut=len(chunk)
+                result.append(chunk[:cut].removesuffix('\n'))
+                chunk=chunk[cut:];breaks=chunk.count('\n')
+                used=len(json.dumps(chunk,ensure_ascii=False).encode())-2
+            chunk+=ch;used+=cost;breaks+=int(ch=='\n')
+    if chunk: result.append(chunk.removesuffix('\n'))
+    return result or ['开始一段新对话']
+
+
+def window(c,ref,start):
+    row=c.session(ref)
+    # Keep one bounded projection per recently opened conversation, skip idle rescans.
+    seq=c.db.execute('SELECT max(seq) FROM events WHERE ref=?',(ref,)).fetchone()[0]
+    if not hasattr(c,'windows'): c.windows={}
+    cached=c.windows.get(ref)
+    if cached and cached[0]==seq: history=cached[1]
+    else:
+        history=blocks(c,ref)
+        if len(c.windows)>=4: c.windows.pop(next(iter(c.windows)))
+        if len(history)<=512: c.windows[ref]=(seq,history)
+    first=max(0,len(history)-4) if start<0 else min(start,len(history)-1)
+    result=dict(ref=ref,first=first,total=len(history),blocks=[],state=row['state'],op=secrets.token_hex(8))
+    if ref in c.permissions:
+        req=c.permissions[ref]
+        result.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64)
+    for block in history[first:first+4]:
+        result['blocks'].append(block)
+        if len(json.dumps(result,ensure_ascii=False).encode())>3050:
+            result['blocks'].pop();break
+    return result
+
+
+def fragment(c,line):
+    # Stop-and-wait over the existing authenticated channel. Commit only a complete turn.
+    _,ref,op,number,last,text=line.split(' ',5)
+    c.session(ref)
+    key=token(op)
+    if (len(line.encode())>128 or not text or not text.isprintable() or last not in ('0','1')
+            or not number.isdecimal() or int(number)>15): raise ValueError('part')
+    now=asyncio.get_running_loop().time()
+    if not hasattr(c,'pending_parts'): c.pending_parts={}
+    parts=c.pending_parts
+    for k in list(parts):
+        if parts[k][0]<now: del parts[k]
+    if number=='0':
+        if len(parts)>=16 and key not in parts: raise ValueError('busy')
+        parts[key]=(now+60,ref,[])
+    entry=parts.get(key)
+    if not entry or ref!=entry[1] or int(number)!=len(entry[2]): raise ValueError('sequence')
+    entry[2].append(text)
+    if last=='0': return {'part':int(number)}
+    msg=''.join(parts.pop(key)[2])
+    if len(msg.encode())>1024: raise ValueError('length')
+    c.prompt(ref,msg,key)
+    return window(c,ref,-1)
+
+
 async def command(c,line):
+    if line.startswith('part '): return fragment(c,line)
+    if line.startswith('window '):
+        _,ref,start=line.split(' ')
+        return window(c,ref,int(start))
     args=line.split(' ',3)
     if args[0]=='create' and len(args)==2:
         op=token(args[1])
