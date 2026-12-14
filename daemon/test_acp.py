@@ -73,6 +73,36 @@ class ACP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await route(c,'view '+ref))['state'],'end_turn')
         with self.assertRaises(ValueError): await route(c,'allow_once '+ref+' '+token)
 
+    async def test_device_chat(self):
+        c=self.c
+        op=(await route(c,'list 0'))['op']
+        first,again=await asyncio.gather(route(c,'create '+op),route(c,'create '+op))
+        ref=first['ref']
+        self.assertEqual(ref,again['ref']);self.assertEqual(len(c.rows()),1)
+        cmd='send '+ref+' '+first['op']+' '+'a'*93
+        self.assertEqual(len(cmd),128)
+        await route(c,cmd);await route(c,cmd)
+        await self.wait(ref)
+        self.assertEqual(sum(e['kind']=='user' for e in c.history(ref)),1)
+        self.assertEqual((await route(c,'list 0'))['rows'][0]['title'],'a'*12)
+        self.assertTrue((await route(c,'read '+ref+' -1'))['allow'])
+        with self.assertRaises(ValueError): await route(c,cmd+'a')
+        await route(c,'cancel '+ref);await c.tasks[ref]
+        self.assertEqual((await route(c,'read '+ref+' 0'))['state'],'cancelled')
+
+    async def test_long_pages(self):
+        from sources import pack
+        c=self.c;ref=await c.new()
+        c.event(ref,'user','问题')
+        c.event(ref,'agent','长文本'*3000+'🚀'*200+'结束')
+        last=await route(c,'read '+ref+' -1')
+        self.assertTrue(last['text'].endswith('结束'))
+        self.assertGreater(last['total'],40)
+        for i in (0,1,last['total']-2,last['total']-1):
+            p=await route(c,f'read {ref} {i}')
+            self.assertEqual(p['page'],i);self.assertLessEqual(len(p['text'].splitlines()),8)
+            pack(p)
+
     async def test_timeout(self):
         c=self.c;c.ttl=.1;ref=await c.new();c.prompt(ref,'test','X')
         await asyncio.wait_for(c.tasks[ref],3)

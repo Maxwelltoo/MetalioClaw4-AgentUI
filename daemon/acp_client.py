@@ -20,12 +20,14 @@ class Client:
                 sid TEXT, state TEXT, touched INTEGER, UNIQUE(profile,cwd,sid));
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT, kind TEXT, body TEXT, tag TEXT);
             CREATE INDEX IF NOT EXISTS by_ref ON events(ref,seq);
+            CREATE TABLE IF NOT EXISTS creations(op TEXT PRIMARY KEY, ref TEXT);
             CREATE TABLE IF NOT EXISTS turns(op TEXT PRIMARY KEY, ref TEXT);
         ''')
         self.db.execute("UPDATE sessions SET state='interrupted' WHERE profile=? AND cwd=? AND state IN ('running','waiting','cancelling')",(profile,self.cwd))
         self.rpc, self.live, self.permissions, self.tasks = {}, {}, {}, {}
         self.serial, self.proc, self.reader = 0, None, None
         self.lock = asyncio.Lock()
+        self.creation_lock = asyncio.Lock()
 
     def rows(self):
         return [dict(row) for row in self.db.execute('SELECT ref,profile,state,touched FROM sessions WHERE profile=? AND cwd=? ORDER BY touched DESC',(self.profile,self.cwd))]
@@ -48,7 +50,7 @@ class Client:
             return
         if tag:
             self.db.execute('DELETE FROM events WHERE ref=? AND tag=?',(ref,tag))
-        self.db.execute('INSERT INTO events(ref,kind,body,tag) VALUES(?,?,?,?)',(ref,kind,body[:8192].replace('\0',''),tag))
+        self.db.execute('INSERT INTO events(ref,kind,body,tag) VALUES(?,?,?,?)',(ref,kind,body.replace('\0',''),tag))
 
     def send(self, **data):
         self.proc.stdin.write(json.dumps(dict(jsonrpc='2.0',**data),allow_nan=False).encode()+b'\n')

@@ -3,6 +3,9 @@ Description=Metalio local ACP Inbox
 
 [Service]
 ExecStart=/usr/bin/python3 -I -B %h/.local/lib/metalio/inbox.py serve
+RuntimeDirectory=metalio-codex
+RuntimeDirectoryMode=0700
+Environment=METALIO_LOOPBACK=1
 UMask=0077
 Restart=on-failure
 RestartSec=10

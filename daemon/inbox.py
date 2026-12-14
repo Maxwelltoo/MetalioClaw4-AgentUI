@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from acp_client import Client
+import conversation
 
 
 def address():
@@ -47,6 +48,8 @@ def view(c,ref):
 
 
 async def route(c,line):
+    if line.startswith(('create ','read ','send ')):
+        return await conversation.command(c,line)
     if line.startswith('cli '):
         _,cmd,arg=line.split(' ',2)
         if cmd=='new': return view(c,await c.new())
@@ -58,7 +61,12 @@ async def route(c,line):
     args=line.split(' ')
     if args[0]=='list' and len(args)==2 and args[1].isdigit():
         rows=c.rows();start=int(args[1])*4
-        return dict(profile=c.profile,more=len(rows)>start+4,rows=[dict(ref=r['ref'],state=r['state']) for r in rows[start:start+4]])
+        items=[]
+        for r in rows[start:start+4]:
+            first=c.db.execute("SELECT body FROM events WHERE ref=? AND kind='user' ORDER BY seq LIMIT 1",(r['ref'],)).fetchone()
+            title=' '.join(first[0].split())[:12] if first else '新会话'
+            items.append(dict(ref=r['ref'],state=r['state'],title=title))
+        return dict(profile=c.profile,more=len(rows)>start+4,rows=items,op=secrets.token_hex(8))
     if len(args)==2 and args[0]=='view': return view(c,args[1])
     if len(args)==2 and args[0]=='cancel': c.cancel(args[1])
     elif len(args)==3 and args[0] in ('allow_once','cancel_permission'):
@@ -87,7 +95,17 @@ async def serve():
     lock=(root/'host.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     env=dict(HOME=str(root),CODEX_HOME=str(root/'codex'),LANG='C.UTF-8',PATH=f"{root}/adapter/node_modules/.bin:{Path.home()}/.local/bin:/usr/bin:/bin")
-    c=Client(root/'state.db',['codex-acp'],root/'work',env)
+    state=root/'state.db'
+    if os.environ.get('METALIO_TEST')=='1':
+        # Keep all hardware acceptance sessions in the temporary service directory.
+        test=Path(os.environ['RUNTIME_DIRECTORY'])/'acceptance'
+        test.mkdir(mode=0o700,exist_ok=True)
+        state=test/'test.db'
+        env['HOME']=str(test)
+        env.update(conversation.configure_gateway(test,test,Path.home()))
+    elif os.environ.get('METALIO_LOOPBACK')=='1':
+        env.update(conversation.configure_gateway(root,Path(os.environ['RUNTIME_DIRECTORY']),Path.home()))
+    c=Client(state,['codex-acp'],root/'work',env)
     path=Path(address())
     if path.is_socket(): path.unlink()
     server=await asyncio.start_unix_server(lambda r,w:handle(c,r,w),path=path,limit=8192)
