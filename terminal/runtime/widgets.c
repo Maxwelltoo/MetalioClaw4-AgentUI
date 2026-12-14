@@ -10,7 +10,7 @@
 
 #define OBJ_META "terminal.widget"
 enum { MAX_WIDGETS = 32 };
-typedef enum { SCREEN, LABEL, BUTTON } kind_t;
+typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA } kind_t;
 typedef struct {
     lv_obj_t *obj, *text;
     kind_t kind;
@@ -21,6 +21,7 @@ static struct {
     widget_t widgets[MAX_WIDGETS];
     unsigned count;
     bool initialized, loaded, expired;
+    void (*keyboard)(lv_obj_t *, bool);
     void (*enqueue)(int);
     void (*on_delete)(void);
 } ui;
@@ -28,6 +29,7 @@ static struct {
 static void deleted(lv_event_t *event)
 {
     widget_t *w = lv_event_get_user_data(event);
+    if (w->kind == TEXTAREA && ui.keyboard) ui.keyboard(w->obj, false);
     w->obj = NULL;
     w->text = NULL;
     ui.expired = true;
@@ -81,6 +83,27 @@ static int load_screen(lua_State *L)
     return ok(L);
 }
 
+void widgets_keyboard(void (*keyboard)(lv_obj_t *, bool)) { ui.keyboard = keyboard; }
+static void edit_text(lv_event_t *event)
+{
+    if (ui.loaded && !ui.expired && ui.keyboard) ui.keyboard(lv_event_get_target_obj(event), true);
+}
+static int focus(lua_State *L)
+{
+    widget_t *w = check(L);
+    if (w->kind != TEXTAREA) return luaL_error(L, "expected textarea");
+    bool show = lua_toboolean(L, 2);
+    if (ui.keyboard && ui.loaded) ui.keyboard(w->obj, show);
+    lua_pushboolean(L, ui.keyboard && ui.loaded);
+    return 1;
+}
+static int get_text(lua_State *L)
+{
+    widget_t *w = check(L);
+    if (w->kind != TEXTAREA) return luaL_error(L, "expected textarea");
+    lua_pushstring(L, lv_textarea_get_text(w->obj));
+    return 1;
+}
 static int make_widget(lua_State *L, kind_t kind)
 {
     widget_t *parent = check(L);
@@ -102,7 +125,7 @@ static int make_widget(lua_State *L, kind_t kind)
     luaL_setmetatable(L, OBJ_META);
     w->kind = kind;
     w->click = LUA_NOREF;
-    lv_obj_t *obj = kind == BUTTON ? lv_button_create(parent->obj) : lv_label_create(parent->obj);
+    lv_obj_t *obj = kind == TEXTAREA ? lv_textarea_create(parent->obj) : kind == BUTTON ? lv_button_create(parent->obj) : lv_label_create(parent->obj);
     if (!obj) return luaL_error(L, "widget allocation failed");
     w->obj = obj;
     if (!lv_obj_add_event_cb(obj, deleted, LV_EVENT_DELETE, w))
@@ -111,7 +134,15 @@ static int make_widget(lua_State *L, kind_t kind)
     lv_obj_set_pos(obj, xywh[0], xywh[1]);
     lv_obj_set_size(obj, xywh[2], xywh[3]);
     /* Adapted from ESP-Claw lua_lvgl_core_widgets.c:262-269. */
-    if (kind == LABEL) {
+    if (kind == TEXTAREA) {
+        lv_textarea_set_max_length(obj, 256);
+        lv_textarea_set_text(obj, text);
+        lv_obj_set_style_pad_all(obj, 12, 0);
+        lv_obj_set_style_text_color(obj, lv_color_hex(0x72dfcc), LV_PART_CURSOR);
+        lv_obj_set_style_border_color(obj, lv_color_hex(0x72dfcc), LV_PART_CURSOR);
+        if (!lv_obj_add_event_cb(obj, edit_text, LV_EVENT_CLICKED, w))
+            return luaL_error(L, "input listener allocation failed");
+    } else if (kind == LABEL) {
         lv_label_set_text(obj, text);
         w->text = obj;
     } else {
@@ -123,11 +154,13 @@ static int make_widget(lua_State *L, kind_t kind)
     }
     return 1;
 }
+static int textarea_new(lua_State *L) { return make_widget(L, TEXTAREA); }
 static int label_new(lua_State *L) { return make_widget(L, LABEL); }
 static int button_new(lua_State *L) { return make_widget(L, BUTTON); }
 static int set_text(lua_State *L)
 {
     widget_t *w = check(L);
+    if (w->kind == TEXTAREA) { lv_textarea_set_text(w->obj, text_arg(L, 2)); return ok(L); }
     if (!w->text) return luaL_error(L, "expected text widget");
     lv_label_set_text(w->text, text_arg(L, 2));
     return ok(L);
@@ -178,13 +211,13 @@ static int set_style(lua_State *L)
     return ok(L);
 }
 static const luaL_Reg methods[] = {
-    {"set_style", set_style},
+    {"set_style", set_style}, {"get_text", get_text}, {"focus", focus},
     {"set_pos", set_pos}, {"set_size", set_size}, {"set_text", set_text},
     {"load", load_screen}, {"on", on}, {NULL, NULL}
 };
 static const luaL_Reg ui_api[] = {
     {"init", init}, {"create_screen", create_screen}, {"label", label_new},
-    {"button", button_new}, {NULL, NULL}
+    {"button", button_new}, {"textarea", textarea_new}, {NULL, NULL}
 };
 void widgets_register(lua_State *L)
 {

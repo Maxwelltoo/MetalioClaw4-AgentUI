@@ -1,4 +1,5 @@
 #include "terminal_view.h"
+#include "agent_ui/components/system_keyboard.h"
 #ifdef METALIO_DEV_SERVER
 #include "drawer.h"
 #endif
@@ -78,6 +79,12 @@ bool Start(const Script& script, bool inbox=false) {
     };
     terminal::RegisterSnapshots(host);
     host.inbox=inbox;
+    host.keyboard=[](lv_obj_t* field, bool show) {
+        auto& keyboard=Keyboard::Get();
+        if (show) {
+            if (!keyboard.Targets(field) || !keyboard.visible()) keyboard.Show(field);
+        } else if (keyboard.Targets(field)) keyboard.Hide();
+    };
     if (!owner) return false;
     const char* src = script.data ? script.data : reinterpret_cast<const char*>(script_start);
     size_t size = script.data ? script.len : static_cast<size_t>(script_end - script_start);
@@ -212,6 +219,19 @@ void Snapshot() {
         free(pixels);
         return Finish(false, "snapshot failed");
     }
+#ifdef METALIO_DEV_SERVER
+    if (auto* overlay=Keyboard::Get().OverlayFor(owner)) {
+        lv_obj_update_layout(overlay);
+        auto* kb=lv_snapshot_take(overlay,format);
+        if (!kb || kb->header.w!=720 || kb->header.h!=320 || kb->header.stride!=1440) {
+            if (kb) lv_draw_buf_destroy(kb);
+            free(pixels);
+            return Finish(false,"keyboard snapshot failed");
+        }
+        memcpy(pixels+400*1440,kb->data,320*1440);
+        lv_draw_buf_destroy(kb);
+    }
+#endif
     pending.result->rgb = pixels;
     pending.result->size = bytes;
     Finish(true, "RGB565LE");
@@ -220,12 +240,15 @@ void Snapshot() {
 bool Click(int x, int y) {
     if (!Visible() || !Present() || x < 0 || y < 0 || x >= 720 || y >= 720) return false;
     lv_obj_update_layout(owner);
+#ifdef METALIO_DEV_SERVER
+    if (y>=400 && Keyboard::Get().OverlayFor(owner)) return Keyboard::Get().ClickKey(owner,x,y);
+#endif
     lv_point_t pt{x, y};
     auto* page = lv_obj_get_child(owner, 0);
     if (!page) return false;
     for (int i = static_cast<int>(lv_obj_get_child_count(page)) - 1; i >= 0; --i) {
         auto* obj = lv_obj_get_child(page, i);
-        if (lv_obj_check_type(obj, &lv_button_class) && !lv_obj_has_state(obj, LV_STATE_DISABLED) &&
+        if ((lv_obj_check_type(obj, &lv_button_class) || lv_obj_check_type(obj, &lv_textarea_class)) && !lv_obj_has_state(obj, LV_STATE_DISABLED) &&
             !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(obj, &pt)) {
             return lv_obj_send_event(obj, LV_EVENT_CLICKED, nullptr) == LV_RESULT_OK;
         }

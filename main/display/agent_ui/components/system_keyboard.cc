@@ -1,4 +1,7 @@
 #include "system_keyboard.h"
+#ifdef METALIO_DEV_SERVER
+#include "src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
+#endif
 
 #include <array>
 #include <string_view>
@@ -178,6 +181,29 @@ void Keyboard::Hide() {
 bool Keyboard::visible() const {
     return root_ != nullptr && !lv_obj_has_flag(root_, LV_OBJ_FLAG_HIDDEN);
 }
+
+#ifdef METALIO_DEV_SERVER
+// Developer automation must never capture or type into another app's keyboard.
+lv_obj_t* Keyboard::OverlayFor(lv_obj_t* screen) const {
+    if (!visible() || !screen) return nullptr;
+    auto* field = lv_keyboard_get_textarea(keyboard_);
+    return field && lv_obj_get_screen(field) == screen ? root_ : nullptr;
+}
+bool Keyboard::ClickKey(lv_obj_t* screen, int x, int y) {
+    if (!OverlayFor(screen)) return false;
+    lv_obj_update_layout(root_);
+    lv_area_t rect;
+    lv_obj_get_coords(keyboard_, &rect);
+    const auto* matrix = reinterpret_cast<const lv_buttonmatrix_t*>(keyboard_);
+    for (uint32_t i = 0; i < matrix->btn_cnt; ++i) {
+        const auto& box = matrix->button_areas[i];
+        if (x-rect.x1 < box.x1 || x-rect.x1 > box.x2 || y-rect.y1 < box.y1 || y-rect.y1 > box.y2) continue;
+        lv_buttonmatrix_set_selected_button(keyboard_, i);
+        return lv_obj_send_event(keyboard_, LV_EVENT_VALUE_CHANGED, &i) == LV_RESULT_OK;
+    }
+    return false;
+}
+#endif
 
 void Keyboard::FocusCallback(lv_event_t* event) {
     auto* self = static_cast<Keyboard*>(lv_event_get_user_data(event));

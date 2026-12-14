@@ -16,6 +16,13 @@ public:
               lv_keyboard_mode_t mode = LV_KEYBOARD_MODE_TEXT_LOWER);
     void Hide();
     bool visible() const;
+    bool Targets(lv_obj_t* field) const {
+        return keyboard_ && field && lv_keyboard_get_textarea(keyboard_) == field;
+    }
+#ifdef METALIO_DEV_SERVER
+    lv_obj_t* OverlayFor(lv_obj_t* screen) const;
+    bool ClickKey(lv_obj_t* screen, int x, int y);
+#endif
 
 private:
     Keyboard() = default;

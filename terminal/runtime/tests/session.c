@@ -6,6 +6,11 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s (%s)\n", __LINE__, #x, terminal_bindings_error()); exit(1); } } while (0)
 
 static int blocks, replies, reads;
+static lv_obj_t *editing;
+static void keyboard(lv_obj_t *field, bool show) {
+    if (show) editing=field;
+    else if (editing==field) editing=NULL;
+}
 static const char *battery(terminal_snapshot_t *out) {
     if (++reads == 2) return "stale";
     out->fields[out->count++] = (terminal_field_t){"level", 73, TERMINAL_INTEGER};
@@ -205,6 +210,14 @@ int main(int argc, char **argv) {
     const terminal_remote_t remote = {subscribe, remote_begin, remote_poll, remote_release};
     host.remote = &remote;
     test_remote(parent, &host);
+    host.keyboard=keyboard;
+    const char input[]="local l=require('lvgl');l.init();local s=l.create_screen();s:load();"
+      "local f=l.textarea(s,{text='abc',w=240,h=110});assert(f:get_text()=='abc');"
+      "f:set_text('编辑');assert(f:get_text()=='编辑');assert(f:focus(true));f:focus(false);f:focus(true)";
+    CHECK(terminal_bindings_start(parent,input,strlen(input),&host,NULL,0));
+    CHECK(editing && !strcmp(lv_textarea_get_text(editing),"编辑"));
+    terminal_bindings_stop();
+    CHECK(!editing && !blocks);
     const char nested[] = "local l=require('lvgl');l.init();l.create_screen():load();local t=require('terminal');"
         "assert(not t.request('data../abc',function() end));"
         "assert(t.request('data.test',function(v,e) local r=v.rows[1];assert(r.title=='今天' and r.x==0.5 and r.ok);t.exit() end))";

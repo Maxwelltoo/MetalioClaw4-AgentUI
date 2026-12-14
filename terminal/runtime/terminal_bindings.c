@@ -339,6 +339,7 @@ bool terminal_bindings_start(lv_obj_t *parent, const char *script, size_t len,
 #endif
     if (!app.L) goto oom;
     if (!widgets_attach(parent, enqueue, on_delete)) goto oom;
+    widgets_keyboard(app.host.keyboard);
     app.source = script; app.length = len;
     if (!invoke(boot)) goto fail;
     app.source = NULL;
