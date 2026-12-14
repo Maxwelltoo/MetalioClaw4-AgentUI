@@ -31,6 +31,22 @@ private:
     static void KeyPressedCallback(lv_event_t* event);
     static void RenderCacheCallback(lv_event_t* event);
     static void RootDeletedCallback(lv_event_t* event);
+#if LV_USE_IME_PINYIN
+    void InitializePinyin();
+    void ResetPinyin();
+    void SetChinese(bool enabled);
+    bool MatchesComposition() const;
+    static void ToggleLanguage(lv_event_t* event);
+    static void ValidateCandidate(lv_event_t* event);
+    static void AfterPinyinKey(lv_event_t* event);
+    static void FieldEvent(lv_event_t* event);
+    lv_obj_t* ime_ = nullptr;
+    lv_obj_t* candidates_ = nullptr;
+    lv_obj_t* language_ = nullptr;
+    lv_obj_t* language_label_ = nullptr;
+    uint32_t composition_end_ = 0;
+    bool chinese_ = false;
+#endif
     void ApplyTheme();
     void RefreshRenderCache();
     void ReleaseRenderCache();

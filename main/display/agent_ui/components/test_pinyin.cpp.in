@@ -1,0 +1,50 @@
+// Standalone host test. Build instructions in PINYIN.md.
+#include "system_keyboard.h"
+#include "haptic_feedback.h"
+#include "theme.h"
+#include <cassert>
+#include <cstdio>
+#include <string_view>
+namespace agent_ui {
+Theme& Theme::Get() { static Theme theme; return theme; }
+void PlayHaptic(HapticStrength) {}
+RenderSnapshotBuffer::~RenderSnapshotBuffer() = default;
+void RenderSnapshotBuffer::Release() {}
+namespace fonts {
+const lv_font_t* Medium() { return LV_FONT_DEFAULT; }
+const lv_font_t* Keyboard() { return LV_FONT_DEFAULT; }
+}
+}
+int main() {
+    lv_init();
+    auto* display=lv_display_create(720,720);
+    auto* screen=lv_screen_active();
+    auto* field=lv_textarea_create(screen);
+    auto& k=agent_ui::Keyboard::Get();
+    auto click=[&](int x,int y){ assert(k.ClickKey(screen,x,y)); };
+    auto expect=[&](const char* want){
+        std::string_view got=lv_textarea_get_text(field);
+        if(got!=want) std::fprintf(stderr,"expected %s, got %s\n",want,got.data());
+        assert(got==want);
+    };
+    auto ni=[&]{click(446,631); click(538,533);};
+    for(int i=0;i<4;++i){
+        lv_textarea_set_text(field,"");k.Show(field);
+        ni();expect("ni");click(55,429);ni();expect("nini");click(223,429);expect("ni你");
+        click(446,582);click(147,582);click(605,533);click(223,429);expect("ni你好");
+        ni();click(677,429);click(147,429);click(223,429);expect("ni你好你");
+        ni();click(655,484);click(538,533);click(223,429);expect("ni你好你你");
+        ni();click(677,429);click(601,429);expect("ni你好你你ni"); // blank slot
+        lv_textarea_set_cursor_pos(field,0);click(223,429);expect("ni你好你你ni");
+        lv_textarea_set_cursor_pos(field,LV_TEXTAREA_CURSOR_LAST);
+        click(490,680);expect("ni你好你你ni"); // 123
+        click(490,680);click(60,582);click(147,582);expect("ni你好你你niA");
+        click(650,680);assert(!k.visible());
+    }
+    k.Show(field);click(55,429);ni();lv_obj_delete(field);assert(!k.visible());
+    field=lv_textarea_create(screen);lv_textarea_set_max_length(field,2);
+    k.Show(field);click(55,429);ni();click(147,582);expect("ni");
+    assert(!k.ClickKey(screen,223,429));
+    lv_display_delete(display);assert(!k.visible());
+    puts("K26 OK");
+}

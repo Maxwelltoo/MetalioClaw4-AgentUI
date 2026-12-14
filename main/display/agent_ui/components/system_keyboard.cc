@@ -4,6 +4,10 @@
 #endif
 
 #include <array>
+#if LV_USE_IME_PINYIN
+#include <cstring>
+#include "src/others/ime/lv_ime_pinyin_private.h"
+#endif
 #include <string_view>
 
 #include "fonts.h"
@@ -94,6 +98,10 @@ constexpr auto kAddressControls = KeyControls(kAddressMap, true);
 
 }  // namespace
 
+#if LV_USE_IME_PINYIN
+#include "system_pinyin.inc"
+#endif
+
 Keyboard& Keyboard::Get() {
     static Keyboard instance;
     return instance;
@@ -138,6 +146,9 @@ void Keyboard::Initialize() {
     lv_obj_add_event_cb(keyboard_, KeyboardCallback, LV_EVENT_CANCEL, this);
     lv_obj_add_event_cb(keyboard_, RenderCacheCallback,
                         static_cast<lv_event_code_t>(LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS), this);
+#if LV_USE_IME_PINYIN
+    InitializePinyin();
+#endif
     lv_obj_add_event_cb(root_, RootDeletedCallback, LV_EVENT_DELETE, this);
     lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
     ApplyTheme();
@@ -163,6 +174,17 @@ void Keyboard::Show(lv_obj_t* textarea, const char*,
                     lv_keyboard_mode_t mode) {
     Initialize();
     if (textarea == nullptr) return;
+#if LV_USE_IME_PINYIN
+    if (lv_keyboard_get_textarea(keyboard_)) Hide();
+    const bool allow = mode == LV_KEYBOARD_MODE_TEXT_LOWER && CanCompose(textarea);
+    lv_obj_set_flag(language_, LV_OBJ_FLAG_HIDDEN, !allow);
+    lv_obj_set_pos(keyboard_, 0, allow ? 56 : 8);
+    lv_obj_set_height(keyboard_, allow ? 262 : 312);
+    lv_obj_set_style_pad_bottom(keyboard_, allow ? 12 : 28, LV_PART_MAIN);
+    SetChinese(false);
+    lv_obj_add_event_cb(textarea, FieldEvent, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(textarea, FieldEvent, LV_EVENT_DELETE, this);
+#endif
     ApplyTheme();
     lv_keyboard_set_mode(keyboard_, mode);
     lv_keyboard_set_textarea(keyboard_, textarea);
@@ -173,6 +195,13 @@ void Keyboard::Show(lv_obj_t* textarea, const char*,
 
 void Keyboard::Hide() {
     if (root_ == nullptr) return;
+#if LV_USE_IME_PINYIN
+    if (auto* field = lv_keyboard_get_textarea(keyboard_)) {
+        lv_obj_remove_event_cb_with_user_data(field, FieldEvent, this);
+    }
+    ResetPinyin();
+    chinese_ = false;
+#endif
     lv_keyboard_set_textarea(keyboard_, nullptr);
     lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
     ReleaseRenderCache();
@@ -193,13 +222,23 @@ bool Keyboard::ClickKey(lv_obj_t* screen, int x, int y) {
     if (!OverlayFor(screen)) return false;
     lv_obj_update_layout(root_);
     lv_area_t rect;
-    lv_obj_get_coords(keyboard_, &rect);
-    const auto* matrix = reinterpret_cast<const lv_buttonmatrix_t*>(keyboard_);
+    lv_obj_t* target = keyboard_;
+#if LV_USE_IME_PINYIN
+    const lv_point_t point{x, y};
+    if (!lv_obj_has_flag(language_, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(language_, &point)) {
+        return lv_obj_send_event(language_, LV_EVENT_CLICKED, nullptr) == LV_RESULT_OK;
+    }
+    if (!lv_obj_has_flag(candidates_, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(candidates_, &point)) {
+        target = candidates_;
+    }
+#endif
+    lv_obj_get_coords(target, &rect);
+    const auto* matrix = reinterpret_cast<const lv_buttonmatrix_t*>(target);
     for (uint32_t i = 0; i < matrix->btn_cnt; ++i) {
         const auto& box = matrix->button_areas[i];
         if (x-rect.x1 < box.x1 || x-rect.x1 > box.x2 || y-rect.y1 < box.y1 || y-rect.y1 > box.y2) continue;
-        lv_buttonmatrix_set_selected_button(keyboard_, i);
-        return lv_obj_send_event(keyboard_, LV_EVENT_VALUE_CHANGED, &i) == LV_RESULT_OK;
+        lv_buttonmatrix_set_selected_button(target, i);
+        return lv_obj_send_event(target, LV_EVENT_VALUE_CHANGED, &i) == LV_RESULT_OK;
     }
     return false;
 }
@@ -230,12 +269,30 @@ void Keyboard::KeyboardCallback(lv_event_t* event) {
 void Keyboard::KeyPressedCallback(lv_event_t* event) {
     lv_obj_t* keyboard = lv_event_get_current_target_obj(event);
     const uint32_t selected = lv_keyboard_get_selected_button(keyboard);
-    if (selected == LV_BUTTONMATRIX_BUTTON_NONE) return;
+    if (selected == LV_BUTTONMATRIX_BUTTON_NONE) { lv_event_stop_processing(event); return; }
     auto* self = static_cast<Keyboard*>(lv_event_get_user_data(event));
     const lv_keyboard_mode_t old_mode = lv_keyboard_get_mode(keyboard);
     const char* text = lv_keyboard_get_button_text(keyboard, selected);
-    if (text == nullptr) return;
+    if (text == nullptr) { lv_event_stop_processing(event); return; }
     const std::string_view key(text);
+#if LV_USE_IME_PINYIN
+    // LVGL's K26 handler must run *after* the normal key insertion, and only
+    // for accepted lowercase letters/backspaces. Other keys include "123"
+    // (LVGL's K9 switch deletes three characters) and uppercase ASCII.
+    auto* field = lv_keyboard_get_textarea(keyboard);
+    if (!field) { lv_event_stop_processing(event); return; }
+    auto* state = reinterpret_cast<lv_ime_pinyin_t*>(self->ime_);
+    const bool letter = key.size() == 1 && key[0] >= 'a' && key[0] <= 'z';
+    const bool backspace = key == LV_SYMBOL_BACKSPACE;
+    const auto before = lv_textarea_get_cursor_pos(field);
+    if (!self->MatchesComposition() || (state->ta_count >= 6 && letter)) self->ResetPinyin();
+    const bool compose = self->chinese_ && CanCompose(field) &&
+                         (letter || (backspace && state->ta_count));
+    if (!compose) {
+        self->ResetPinyin();
+        lv_event_stop_processing(event);
+    }
+#endif
     if (key == "123") {
         lv_keyboard_set_mode(keyboard, LV_KEYBOARD_MODE_USER_1);
     } else if (key == "ABC") {
@@ -249,6 +306,17 @@ void Keyboard::KeyPressedCallback(lv_event_t* event) {
     } else {
         lv_keyboard_def_event_cb(event);
     }
+#if LV_USE_IME_PINYIN
+    if (compose) {
+        const uint32_t expected = backspace ? before - 1 : before + 1;
+        if (!self->Targets(field) || lv_textarea_get_cursor_pos(field) != expected) {
+            self->ResetPinyin();
+            lv_event_stop_processing(event);
+        } else {
+            self->composition_end_ = expected;
+        }
+    }
+#endif
     if (self != nullptr && lv_keyboard_get_mode(keyboard) != old_mode) {
         self->RefreshRenderCache();
     }
@@ -260,6 +328,11 @@ void Keyboard::ApplyTheme() {
     render_cache_ready_ = false;
     const auto& theme = Theme::Get();
     const auto& colors = theme.colors();
+#if LV_USE_IME_PINYIN
+    lv_obj_set_style_text_color(candidates_, lv_color_hex(colors.text), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(candidates_, lv_color_hex(colors.accent_pressed),
+                              Selector(LV_PART_ITEMS, LV_STATE_PRESSED));
+#endif
     const uint32_t background = colors.background;
     const uint32_t key = colors.surface;
     lv_obj_set_style_bg_color(root_, lv_color_hex(background), LV_PART_MAIN);
@@ -360,6 +433,10 @@ void Keyboard::RootDeletedCallback(lv_event_t* event) {
     auto* self = static_cast<Keyboard*>(lv_event_get_user_data(event));
     if (self == nullptr) return;
     self->ReleaseRenderCache();
+#if LV_USE_IME_PINYIN
+    self->Hide();
+    self->ime_ = self->candidates_ = self->language_ = self->language_label_ = nullptr;
+#endif
     self->root_ = nullptr;
     self->keyboard_ = nullptr;
 }
