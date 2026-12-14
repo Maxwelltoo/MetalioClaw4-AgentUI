@@ -48,11 +48,23 @@ def view(c,ref):
 
 
 async def route(c,line):
-    if line.startswith(('create ','read ','send ')):
+    if line.startswith(('create ','read ','send ','window ','part ')):
         return await conversation.command(c,line)
     if line.startswith('cli '):
         _,cmd,arg=line.split(' ',2)
         if cmd=='new': return view(c,await c.new())
+        if cmd=='speak':
+            if c.session(arg)['state']!='end_turn': raise ValueError('no completed reply')
+            start=c.db.execute("SELECT max(seq) FROM events WHERE ref=? AND kind='user'",(arg,)).fetchone()[0]
+            text=''
+            for row in c.db.execute("SELECT body FROM events WHERE ref=? AND seq>? AND kind='agent' ORDER BY seq",(arg,start)):
+                text+=row[0][:1024]
+                if len(text)>=1024: break
+            import re
+            text=re.sub(r'```.*?(?:```|$)|`[^`]*`|https?://\S+', ' ', text, flags=re.S)
+            text=' '.join(text.split())[:150]
+            if not text: raise ValueError('no spoken content')
+            return dict(text=text)
         if cmd=='prompt':
             ref,op,text=arg.split(' ',2)
             c.prompt(ref,text,op)

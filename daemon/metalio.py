@@ -159,6 +159,9 @@ class Service:
         packet = read_exact(conn, 172, time.monotonic() + 3)
         nonce = packet[:12]
         request = self.cipher.decrypt(nonce, packet[12:], challenge)
+        if request[1] in (7,8):
+            from voice_wire import handle
+            return handle(conn,self.cipher,request,challenge+nonce,read_exact)
         status, payload = self.device(request)
         if request[1] in (5,6):
             response = (struct.pack('!BBBH', 1, request[1], status, len(payload)) + payload).ljust(3077, b'\x00')
