@@ -56,12 +56,36 @@ static bool subscribe(const char *name, bool enable) {
     CHECK(subscribed - unsubscribed == (int)enable);
     return true;
 }
+static const char *speech_state = "idle";
+static const char *fake_voice(const char *action, const char *value, const char **text) {
+    (void)value;
+    if (!strcmp(action, "cancel")) speech_state="idle";
+    if (!strcmp(action, "record")) speech_state="recording";
+    if (!strcmp(action, "finish")) speech_state="waiting";
+    if (!strcmp(action, "poll") && !strcmp(speech_state,"waiting")) {
+        *text="转写";
+        speech_state="result";
+    }
+    return speech_state;
+}
+static void press_key(lv_obj_t *root, int index) {
+    lv_obj_send_event(lv_obj_get_child(root,4+index),LV_EVENT_CLICKED,NULL);
+    for (int n=0;n<3;n++) {lv_tick_inc(20);lv_timer_handler();}
+    CHECK(terminal_bindings_alive());
+}
 static int op;
 static bool bad_text;
 static cJSON *fixture;
 static void *remote_begin(const char *name, const char *text, size_t n) {
     CHECK(started == ended);
-    if (!strcmp(name, "session.send")) {
+    if (!strcmp(name, "agent.inbox")) {
+        op = 5;
+        const char *list = "{\"rows\":[{\"ref\":\"abc\",\"title\":\"试验\",\"state\":\"idle\"}]}";
+        const char *history = "{\"ref\":\"abc\",\"first\":2,\"total\":6,\"blocks\":[\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\"],\"state\":\"idle\",\"op\":\"abcdef0123456789\"}";
+        const char *raw = !strncmp(text,"list ",5) ? list : history;
+        fixture = terminal_parse_object(raw, strlen(raw));
+        CHECK(fixture);
+    } else if (!strcmp(name, "session.send")) {
         CHECK(text && n == 128 && !memcmp(text, "你好", 6));
         op = 1;
     } else {
@@ -142,6 +166,35 @@ static const char *nas(terminal_snapshot_t *out) {
     out->fields[out->count++] = (terminal_field_t){"cpu", 92, TERMINAL_INTEGER};
     return NULL;
 }
+static void test_scroll(lv_obj_t *parent, const terminal_host_t *host) {
+    const char script[] =
+        "local l=require('lvgl');l.init();local s=l.create_screen();s:load();"
+        "local c=l.container(s,{x=5,y=8,w=220,h=120,scroll='vertical'});"
+        "assert(c:height()==120 and c:content_height()==0 and c:scroll_remaining()==0,'empty');"
+        "local a=l.label(c,{x=0,y=0,w=80,h=1,text='a'});a:set_size(80,'auto');"
+        "local h=a:height();assert(h>1 and c:content_height()==h,'short');"
+        "local txt='alpha beta gamma delta epsilon zeta eta theta';a:set_text(txt);"
+        "local wrapped=a:height();assert(wrapped>h,'wrap');a:set_size(195,'auto');"
+        "assert(a:height()<wrapped,'resize');a:set_size(80,'auto');"
+        "local b=l.button(c,{x=0,y=15000,w=80,h=40,text='end'});"
+        "assert(c:content_height()==15040 and c:scroll_remaining()==14920,'range');"
+        "assert(c:scroll_to(7200) and c:scroll_y()==7200 and not c:scrolling(),'offset');"
+        "a:set_text(txt);a:set_size(80,'auto');b:set_pos(0,16000);"
+        "assert(c:scroll_remaining()==8720 and c:scroll_y()==7200,'stable');"
+        "assert(c:scroll_to_bottom() and c:scroll_y()==15920 and c:scroll_remaining()==0,'end');"
+        "assert(c:scroll_to(-1) and c:scroll_y()==0,'top');"
+        "assert(c:scroll_to(9999999) and c:scroll_y()==15920,'clamp');"
+        "b:on('clicked',function() assert(c:scrolling() and not c:scroll_to_bottom(),'motion');"
+        "require('terminal').exit() end)";
+    CHECK(terminal_bindings_start(parent, script, strlen(script), host, NULL, 0));
+    lv_obj_t *c=lv_obj_get_child(lv_obj_get_child(parent,0),0);
+    CHECK(lv_obj_get_scroll_dir(c)==LV_DIR_VER && lv_obj_has_flag(c,LV_OBJ_FLAG_SCROLL_MOMENTUM));
+    lv_obj_scroll_to_y(c,0,LV_ANIM_ON);
+    CHECK(lv_obj_is_scrolling(c));
+    lv_obj_send_event(lv_obj_get_child(c,1),LV_EVENT_CLICKED,NULL);
+    lv_tick_inc(20); lv_timer_handler();
+    CHECK(!terminal_bindings_alive() && !*terminal_bindings_error() && !blocks && !lv_obj_get_child_count(parent));
+}
 int main(int argc, char **argv) {
     lv_init();
     lv_display_t *d = lv_display_create(320, 240);
@@ -209,9 +262,12 @@ int main(int argc, char **argv) {
     CHECK(!blocks);
     const terminal_remote_t remote = {subscribe, remote_begin, remote_poll, remote_release};
     host.remote = &remote;
+    test_scroll(parent, &host);
     test_remote(parent, &host);
     host.keyboard=keyboard;
     const char input[]="local l=require('lvgl');l.init();local s=l.create_screen();s:load();"
+      "local text='一二三四五六七八九十你好';local a=require('terminal').chunks(text,32);"
+      "assert(#a==2 and #a[1]==30 and a[1]..a[2]==text);"
       "local f=l.textarea(s,{text='abc',w=240,h=110});assert(f:get_text()=='abc');"
       "f:set_text('编辑');assert(f:get_text()=='编辑');assert(f:focus(true));f:focus(false);f:focus(true)";
     CHECK(terminal_bindings_start(parent,input,strlen(input),&host,NULL,0));
@@ -233,7 +289,37 @@ int main(int argc, char **argv) {
         size_t len = fread(source, 1, sizeof(source), file);
         CHECK(feof(file) && !ferror(file) && len < sizeof(source));
         fclose(file);
+        host.inbox = strstr(argv[i], "apps/inbox/") != NULL;
+        host.voice = host.inbox ? fake_voice : NULL;
         CHECK(terminal_bindings_start(parent, source, len, &host, NULL, 0));
+        if (host.inbox) {
+            for(int n=0;n<4;n++){lv_tick_inc(20);lv_timer_handler();}
+            lv_obj_t *root=lv_obj_get_child(parent,0);
+            lv_obj_t *chat=lv_obj_get_child(root,4);
+            lv_obj_send_event(lv_obj_get_child(root,5),LV_EVENT_CLICKED,NULL);
+            for(int n=0;n<5;n++){lv_tick_inc(20);lv_timer_handler();}
+            CHECK(terminal_bindings_alive() && lv_obj_get_scroll_y(chat)>0);
+            lv_obj_scroll_to_y(chat,60,LV_ANIM_OFF);
+            for(int n=0;n<5;n++){lv_tick_inc(300);lv_timer_handler();}
+            CHECK(lv_obj_get_scroll_y(chat)==60);
+            press_key(root,7);
+            CHECK(editing);
+            press_key(root,4);
+            CHECK(!strcmp(speech_state,"recording"));
+            press_key(root,4);
+            CHECK(!strcmp(speech_state,"waiting"));
+            lv_textarea_set_text(editing,"手写");
+            lv_tick_inc(1010);lv_timer_handler();
+            CHECK(!strcmp(speech_state,"result"));
+            CHECK(!strcmp(lv_textarea_get_text(editing),"手写"));
+            press_key(root,4);
+            CHECK(!strcmp(lv_textarea_get_text(lv_obj_get_child(root,3)),"手写转写"));
+            press_key(root,1);
+            press_key(root,7);
+            CHECK(editing && !strcmp(lv_textarea_get_text(editing),"手写转写"));
+            press_key(root,4);press_key(root,3);
+            CHECK(!strcmp(speech_state,"idle"));
+        }
         for (int n = 0; n < 4; ++n) { lv_tick_inc(20); lv_timer_handler(); }
         if (strstr(argv[i], "nas-monitor")) {
             for (int n = 0; n < 3; ++n) {

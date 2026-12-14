@@ -61,6 +61,7 @@ bool AfeWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
         if (strstr(models_->model_name[i], ESP_WN_PREFIX) != NULL) {
             wakenet_model_ = models_->model_name[i];
             auto words = esp_srmodel_get_wake_words(models_, wakenet_model_);
+            if (!words) continue;
             // split by ";" to get all wake words
             std::stringstream ss(words);
             std::string word;
@@ -77,7 +78,9 @@ bool AfeWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     for (int i = 0; i < ref_num; i++) {
         input_format.push_back('R');
     }
+    if (wake_words_.empty()) return false;
     afe_config_t* afe_config = afe_config_init(input_format.c_str(), models_, AFE_TYPE_SR, AFE_MODE_HIGH_PERF);
+    if (!afe_config) return false;
     afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_SR_HIGH_PERF;
     afe_config->afe_perferred_core = 1;
@@ -85,7 +88,9 @@ bool AfeWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     afe_config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
     
     afe_iface_ = esp_afe_handle_from_config(afe_config);
-    afe_data_ = afe_iface_->create_from_config(afe_config);
+    afe_data_ = afe_iface_ ? afe_iface_->create_from_config(afe_config) : nullptr;
+    afe_config_free(afe_config);
+    if (!afe_data_) return false;
 
     BaseType_t task_created = xTaskCreatePinnedToCore([](void* arg) {
         auto this_ = (AfeWakeWord*)arg;
@@ -181,9 +186,10 @@ void AfeWakeWord::AudioDetectionTask() {
             }
 
             // Store the wake word data for voice recognition, like who is speaking
-            StoreWakeWordData(res->data, res->data_size / sizeof(int16_t));
+            if (!local_only_) StoreWakeWordData(res->data, res->data_size / sizeof(int16_t));
 
             if (res->wakeup_state == WAKENET_DETECTED) {
+                if (res->wakenet_model_index < 1 || static_cast<size_t>(res->wakenet_model_index) > wake_words_.size()) continue;
                 detection_running_.store(false);
                 last_detected_wake_word_ = wake_words_[res->wakenet_model_index - 1];
                 wake_word_detected = true;
@@ -197,11 +203,12 @@ void AfeWakeWord::AudioDetectionTask() {
             std::lock_guard<std::mutex> lock(afe_feed_mutex_);
             afe_iface_->reset_buffer(afe_data_);
         }
-        xEventGroupSetBits(event_group_, DETECTION_IDLE_EVENT);
-
+        if (!local_only_) xEventGroupSetBits(event_group_, DETECTION_IDLE_EVENT);
         if (wake_word_detected && wake_word_detected_callback_) {
             wake_word_detected_callback_(last_detected_wake_word_);
         }
+        // Local callbacks only post a notification, never synchronously stop us.
+        if (local_only_) xEventGroupSetBits(event_group_, DETECTION_IDLE_EVENT);
     }
 }
 

@@ -114,11 +114,41 @@ void AudioService::Initialize(AudioCodec* codec) {
     esp_timer_create(&audio_power_timer_args, &audio_power_timer_);
 }
 
+void AudioService::ConfigureLocalInput(LocalInputStep step, void (*detected)()) {
+    local_step_ = step;
+    codec_->EnableInput(false);
+#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
+    // Model initialization can map flash, so stay on app_main's internal stack.
+    if (auto* afe = dynamic_cast<AfeWakeWord*>(wake_word_.get())) {
+        afe->SetLocalOnly();
+        afe->OnWakeWordDetected([detected](const std::string&) { detected(); });
+        wake_word_initialized_ = afe->Initialize(codec_, models_list_);
+    }
+#endif
+}
+
+bool AudioService::PlayLocalPcm(std::vector<int16_t>&& samples) {
+    if (!local_step_ || !codec_ || codec_->output_sample_rate() != 16000 || samples.empty()) return false;
+    auto task = std::make_unique<AudioTask>();
+    std::unique_lock lock(audio_queue_mutex_, std::try_to_lock);
+    if (!lock || service_stopped_ || external_playback_active_.load() ||
+        audio_playback_active_.load() || !audio_playback_queue_.empty() || !audio_decode_queue_.empty()) return false;
+    if (!++local_sequence_) ++local_sequence_;
+    task->local_token = local_sequence_;
+    task->type = kAudioTaskTypeDecodeToPlaybackQueue;
+    task->pcm.swap(samples);
+    local_playing_.store(local_sequence_);
+    audio_playback_queue_.push_back(std::move(task));
+    lock.unlock();
+    audio_queue_cv_.notify_all();
+    return true;
+}
+
 void AudioService::Start() {
     // AFE initialization may map flash models and allocates its worker stack.
     // Prepare it on the startup task's internal stack before UI callbacks can
     // request microphone processing from the LVGL task's PSRAM stack.
-    if (!audio_processor_initialized_) {
+    if (!local_step_ && !audio_processor_initialized_) {
         audio_processor_->Initialize(codec_, OPUS_FRAME_DURATION_MS, models_list_);
         audio_processor_initialized_ = true;
         ESP_LOGI(TAG, "Audio processor prepared before service tasks");
@@ -186,6 +216,7 @@ void AudioService::Start() {
 void AudioService::Stop() {
     esp_timer_stop(audio_power_timer_);
     service_stopped_ = true;
+    CancelLocalPlayback();
     listening_audio_enabled_.store(false, std::memory_order_release);
     voice_detected_.store(false, std::memory_order_release);
     listening_audio_noise_floor_reset_pending_.store(
@@ -255,6 +286,7 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据
+    if (local_step_) return true;
     if (audio_debugger_ == nullptr) {
         audio_debugger_ = std::make_unique<AudioDebugger>();
     }
@@ -268,11 +300,17 @@ void AudioService::AudioInputTask() {
     xEventGroupSetBits(event_group_, AS_EVENT_INPUT_TASK_RUNNING);
     while (true) {
         EventBits_t bits = xEventGroupWaitBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING |
-            AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING,
+            AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING | AS_EVENT_LOCAL_INPUT,
             pdFALSE, pdFALSE, portMAX_DELAY);
 
         if (service_stopped_) {
             break;
+        }
+        if (local_step_) {
+            // Clear before inspecting the lease so a concurrent request is never lost.
+            xEventGroupClearBits(event_group_, AS_EVENT_LOCAL_INPUT);
+            if (local_step_(codec_, wake_word_.get())) SignalLocalInput();
+            continue;
         }
         if (audio_input_need_warmup_) {
             audio_input_need_warmup_ = false;
@@ -361,12 +399,30 @@ void AudioService::AudioOutputTask() {
             }
         }
 #endif
+        if (task->local_token && task->local_token != local_playing_.load()) {
+            audio_playback_active_.fetch_sub(1);
+            audio_queue_cv_.notify_all();
+            continue;
+        }
         if (!codec_->output_enabled()) {
             esp_timer_stop(audio_power_timer_);
             esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
             codec_->EnableOutput(true);
         }
-        codec_->OutputData(task->pcm);
+        if (task->local_token) {
+            std::vector<int16_t> frame;
+            frame.reserve(320);
+            for (size_t offset = 0; offset < task->pcm.size(); offset += 320) {
+                if (local_playing_.load() != task->local_token || external_playback_active_.load()) break;
+                const size_t end = std::min(offset + 320, task->pcm.size());
+                frame.assign(task->pcm.begin() + offset, task->pcm.begin() + end);
+                codec_->OutputData(frame);
+                last_output_time_ = std::chrono::steady_clock::now();
+            }
+            local_playing_.compare_exchange_strong(task->local_token, 0);
+        } else {
+            codec_->OutputData(task->pcm);
+        }
         audio_playback_active_.fetch_sub(1, std::memory_order_acq_rel);
         audio_queue_cv_.notify_all();
 
@@ -764,6 +820,7 @@ void AudioService::ApplyVoiceProcessingLocked(bool enable) {
 }
 
 void AudioService::UpdateInputRoutesLocked() {
+    if (local_step_) return;
     const bool want_voice =
         voice_processing_requested_ || external_recording_active_;
     const bool want_wake = wake_word_requested_ && ai_wake_enabled_ &&
@@ -836,6 +893,7 @@ void AudioService::UpdateListeningAudioFeatures(
 }
 
 void AudioService::EnableAudioTesting(bool enable) {
+    if (local_step_) return;
     ESP_LOGI(TAG, "%s audio testing", enable ? "Enabling" : "Disabling");
     if (enable) {
         xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING);
@@ -982,6 +1040,7 @@ bool AudioService::IsIdle() {
 
 void AudioService::ResetDecoder() {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    CancelLocalPlayback();
     opus_decoder_->ResetState();
     timestamp_queue_.clear();
     audio_decode_queue_.clear();
@@ -1009,6 +1068,7 @@ void AudioService::CheckAndUpdateAudioPowerState() {
 
 void AudioService::SetModelsList(srmodel_list_t* models_list) {
     models_list_ = models_list;
+    if (!models_list_ || models_list_->num <= 0) return;
 
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
     if (esp_srmodel_filter(models_list_, ESP_MN_PREFIX, NULL) != nullptr) {

@@ -14,6 +14,10 @@
 #include "nvs.h"
 #include "psa/crypto.h"
 #include <new>
+#include <algorithm>
+#include <vector>
+#include <string>
+#include "voice_audio.h"
 
 namespace agent_ui::terminal {
 namespace {
@@ -66,6 +70,9 @@ struct Link {
         Clear(buf, sizeof(buf));
     }
 };
+struct VoiceJob;
+struct Connection;
+bool VoiceExchange(Connection&,const Link&,VoiceJob&,const uint8_t*);
 struct Connection {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     ~Connection() { if (fd >= 0) close(fd); }
@@ -78,7 +85,7 @@ struct Connection {
         }
         return true;
     }
-    bool Exchange(const Link& link, uint8_t op, Job* job, uint8_t* data) {
+    bool Exchange(const Link& link, uint8_t op, Job* job, uint8_t* data, VoiceJob* voice=nullptr) {
         if (fd < 0) return false;
         timeval timeout{1, 500000};
         sockaddr_in local{};
@@ -106,6 +113,7 @@ struct Connection {
         size_t n = 0;
         if (psa_aead_encrypt(link.key, PSA_ALG_GCM, wire, 12, aad, 16, req, sizeof(req), wire+12, 160, &n) != PSA_SUCCESS || n != 160) return false;
         if (!Transfer(wire, sizeof(wire), true)) return false;
+        if (voice) return VoiceExchange(*this,link,*voice,aad);
         // Only a metric request can start a bounded, cold Linux collector.
         if (op == 1 || op >= 5) {
             timeout = {15, 0};
@@ -119,6 +127,7 @@ struct Connection {
                n == size && data[0] == 1 && data[1] == op && data[2] <= 4 && (op >= 5 || data[3] <= 128);
     }
 };
+#include "voice_link.inc"
 void Complete(Job& job, const uint8_t* data) {
     static constexpr const char* errors[] = {nullptr, "unavailable", "denied", "empty", "busy"};
     job.error = errors[data[2]];
@@ -211,6 +220,7 @@ void Release(void* handle) {
     job->Drop();
 }
 }  // namespace
+#include "voice_control.inc"
 const terminal_remote_t remote{Subscribe, Begin, Poll, Release};
 void StartLink(const std::atomic<uint32_t>* ip) {
     station = ip;

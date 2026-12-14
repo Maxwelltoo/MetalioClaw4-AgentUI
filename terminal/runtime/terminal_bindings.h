@@ -21,6 +21,7 @@ typedef struct {
     const terminal_remote_t *remote; // Optional, borrowed until stop
     bool inbox; // Only the trusted Inbox package may submit decisions.
     void (*keyboard)(lv_obj_t *textarea, bool show); // Local UI thread only
+    const char *(*voice)(const char *action, const char *value, const char **text);
 } terminal_host_t;
 
 /* Single instance. Call all functions on the host LVGL thread, outside Lua

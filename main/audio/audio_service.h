@@ -58,6 +58,8 @@
 #define AS_EVENT_OUTPUT_TASK_RUNNING        (1 << 5)
 #define AS_EVENT_CODEC_TASK_RUNNING         (1 << 6)
 
+#define AS_EVENT_LOCAL_INPUT                (1 << 7)
+
 #define AS_EVENT_ALL_TASKS_RUNNING (AS_EVENT_INPUT_TASK_RUNNING | \
     AS_EVENT_OUTPUT_TASK_RUNNING | AS_EVENT_CODEC_TASK_RUNNING)
 
@@ -82,6 +84,7 @@ struct AudioTask {
     uint32_t timestamp = 0;
     uint32_t network_audio_generation = 0;
     uint8_t playback_gain_percent = 100;
+    uint32_t local_token = 0;
     std::function<void(std::unique_ptr<AudioStreamPacket>)> on_encoded;
 };
 
@@ -155,8 +158,24 @@ public:
     uint32_t GetInputSequence() const { return input_sequence_.load(); }
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
+    // Startup-only alternative to the vendor microphone paths. The input task
+    // owns codec reads and AFE control. Local PCM never reaches an encoder.
+    using LocalInputStep = bool (*)(AudioCodec*, WakeWord*);
+    void ConfigureLocalInput(LocalInputStep step, void (*detected)());
+    bool LocalInputAvailable() const {
+        return local_step_ && codec_ && codec_->input_sample_rate() == 16000 &&
+            codec_->input_channels() > 0 && !external_playback_active_.load();
+    }
+    bool LocalWakeAvailable() const { return LocalInputAvailable() && wake_word_initialized_; }
+    void SignalLocalInput() { xEventGroupSetBits(event_group_, AS_EVENT_LOCAL_INPUT); }
+    bool PlayLocalPcm(std::vector<int16_t>&& samples);
+    void CancelLocalPlayback() { local_playing_.store(0); }
+    bool LocalPlaying() const { return local_playing_.load() != 0; }
 
 private:
+    LocalInputStep local_step_ = nullptr;
+    uint32_t local_sequence_ = 0;
+    std::atomic<uint32_t> local_playing_{0};
     AudioCodec* codec_ = nullptr;
     AudioServiceCallbacks callbacks_;
     std::unique_ptr<AudioProcessor> audio_processor_;

@@ -1,6 +1,7 @@
 #include "application.h"
 #ifdef METALIO_DEV_SERVER
 #include "terminal_host/dev_server.h"
+#include "terminal_host/voice_audio.h"
 #ifdef METALIO_BOARD_CHECKS
 #include "diagnostics/board_check.h"
 #endif
@@ -771,6 +772,9 @@ void Application::Start() {
     // Model mapping may disable flash cache. Do it on app_main's internal
     // stack before network provisioning can block and local apps become usable.
     audio_service_.SetModelsList(esp_srmodel_init("model"));
+#ifdef METALIO_DEV_SERVER
+    agent_ui::terminal::VoiceInitialize(audio_service_);
+#endif
     ai_wake_enabled_.store(Settings(ai_settings::kNamespace, false).GetInt("wake", 1) != 0);
     audio_service_.SetAiWakeEnabled(ai_wake_enabled_.load());
     audio_initialized_ = true;
@@ -1565,6 +1569,9 @@ void Application::SetLowPowerStandby(bool enabled) {
     if (previous == enabled) return;
 
     if (enabled) {
+#ifdef METALIO_DEV_SERVER
+        agent_ui::terminal::VoiceCancel();
+#endif
         standby_ai_block_ = ai::Availability::Get().AcquireBlock("system.standby", "待机");
         standby_restore_wake_word_ = audio_service_.IsWakeWordRunning();
         audio_service_.EnableAudioTesting(false);

@@ -215,7 +215,54 @@ static bool periodic_due(void)
     return app.interval && lv_tick_elaps(app.last_tick) >= app.interval;
 }
 static int request_exit(lua_State *L) { app.exit_requested = true; return ok(L); }
+/* Split on UTF-8 boundaries without enabling the full Lua string library. */
+static int chunks(lua_State *L)
+{
+    size_t len;
+    const char *text = luaL_checklstring(L, 1, &len);
+    lua_Integer bytes = luaL_checkinteger(L, 2);
+    if (bytes < 32 || bytes > 128 || len > 1024) return luaL_error(L, "chunk bounds");
+    lua_newtable(L);
+    for (int i = 1; len; ++i) {
+        size_t n = len < (size_t)bytes ? len : (size_t)bytes;
+        while (n && n < len && ((unsigned char)text[n] & 0xc0) == 0x80) --n;
+        if (!valid_text(text, n)) return luaL_error(L, "invalid UTF-8");
+        lua_pushlstring(L, text, n);
+        lua_rawseti(L, -2, i);
+        text += n;
+        len -= n;
+    }
+    return 1;
+}
+static int voice(lua_State *L)
+{
+    const char *text = NULL;
+    const char *action = luaL_checkstring(L, 1);
+    const char *value = luaL_optstring(L, 2, NULL);
+    if (!app.host.voice || !app.host.inbox || app.exit_requested) { lua_pushliteral(L, "unavailable"); return 1; }
+    const char *state = app.host.voice(action, value, &text);
+    lua_pushstring(L, state);
+    if (!text) return 1;
+    lua_pushstring(L, text);
+    return 2;
+}
+static int fits(lua_State *L)
+{
+    size_t n;
+    const unsigned char *p = (const unsigned char *)luaL_checklstring(L, 1, &n);
+    size_t count = 0;
+    bool content = false;
+    for (size_t i = 0; i < n; ++i) {
+        if ((p[i] & 0xc0) != 0x80) ++count;
+        if (p[i] > 32) content = true;
+    }
+    lua_pushboolean(L, content && count <= 256 && n <= 1024);
+    return 1;
+}
 static const luaL_Reg terminal_api[] = {
+    {"fits", fits},
+    {"voice", voice},
+    {"chunks", chunks},
     {"subscribe", subscribe}, {"every", every}, {"request", request}, {"exit", request_exit}, {NULL, NULL}
 };
 static int module(lua_State *L)
@@ -306,6 +353,7 @@ void terminal_bindings_stop(void)
 {
     if (app.closing || !app.L) return;
     app.closing = true;
+    if (app.host.voice) app.host.voice("cancel", NULL, NULL);
     if (app.timer) lv_timer_delete(app.timer);
     if (app.job) release_job();
     if (app.subscribed) app.host.remote->subscribe("nas.status", false);

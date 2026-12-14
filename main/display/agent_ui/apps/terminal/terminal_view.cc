@@ -2,6 +2,7 @@
 #include "agent_ui/components/system_keyboard.h"
 #ifdef METALIO_DEV_SERVER
 #include "drawer.h"
+#include "terminal_host/daemon_link.h"
 #endif
 #include "agent_ui/apps/standby/standby_view.h"
 #include "terminal_host/view_api.h"
@@ -79,6 +80,12 @@ bool Start(const Script& script, bool inbox=false) {
     };
     terminal::RegisterSnapshots(host);
     host.inbox=inbox;
+#ifdef METALIO_DEV_SERVER
+    if (inbox) host.voice=[](const char* action,const char* value,const char** text) {
+        if (!owner || Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) action="cancel";
+        return terminal::SpeechControl(action,value,text);
+    };
+#endif
     host.keyboard=[](lv_obj_t* field, bool show) {
         auto& keyboard=Keyboard::Get();
         if (show) {
@@ -269,8 +276,14 @@ void Release() {
 void CheckExit(lv_timer_t*) {
 #ifdef METALIO_DEV_SERVER
     if (drawer.Active()) {
-        if (Navigation::Get().current()!=ScreenId::Terminal) return;
-        if (terminal_bindings_alive()) return;
+        if (Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) {
+            terminal::SpeechControl("cancel",nullptr,nullptr);
+            return;
+        }
+        if (terminal_bindings_alive()) {
+            terminal::SpeechControl("tick",nullptr,nullptr);
+            return;
+        }
         if (!drawer.Visible()) {
             bool failed=*terminal_bindings_error();
             terminal_bindings_stop();
