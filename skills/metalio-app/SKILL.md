@@ -39,7 +39,7 @@ t.every(60000,refresh)
 
 - `t.request` 拉取经 NAS 缓存的对象，**不用** `t.subscribe`。每次只允许一个在途请求，返回 `true` 或 `false,reason`。异步回调 `function(data,err)`，成功直接得到嵌套 Lua table，数组从 1 开始。失败 `data=nil`，错误包括 `offline`、`timeout`、`denied`、`unavailable`、`busy`。`data.simulated==true` 时务必显示模拟标记。未连接时提示而非回退模拟。每会话最多一个 `t.every(ms,fn)`，1000..60000ms。`t.exit()` 结束会话。仅使用以上公共子集。
 - 运行时仅有 Lua base 和 `require('terminal')`、`require('lvgl')`。**无** `string`、`math`、`table`、`os`、`io`、`utf8`、`pcall`、动态加载等库。可用 `tostring`、`tonumber`、`ipairs`、`pairs`、`type`、`#`、`..`、`//`、`%`。每轮最多 50000 条指令，Lua 堆 128 KiB。不要用阻塞循环。
-- 总计 32 个控件（含 screen）。仅 `lv.label` 和 `lv.button`，父节点均为 screen。公共方法 `:set_pos(x,y)`、`:set_size(w,h)`、`:set_text(text)`、`:set_style({bg_color=0xRRGGBB,text_color=0xRRGGBB,radius=整数,bg_opa=0..255})`。空标签带背景可作卡片和条形图。按钮仅 `:on('clicked',fn)`，不可重复绑定。尺寸为正整数。先创建背景再创建文字。屏幕创建后务必 `screen:load()`。
+- 总计 32 个控件（含 screen）。支持 `lv.label`、`lv.button` 和 M5 起的 `lv.textarea`，父节点均为 screen。文本输入复用 `local field=lv.textarea(screen,{x=32,y=118,w=656,h=156,text=''})`。加载后 `field:focus(true)` 或点按文本框打开 AgentUI 系统悬浮键盘。用 `field:get_text()` 取草稿，提交和放弃时 `field:focus(false)`。系统键盘占 y=400..719，编辑区和操作按钮放在上方。键盘确认仅收起，发送需明确操作。不要在应用中拼键盘、预置回复短语或实现输入法。文本框最多 256 字符，实际请求还需按 UTF-8 字节数限长。浏览器模拟器不保证有板端的系统键盘。公共方法 `:set_pos(x,y)`、`:set_size(w,h)`、`:set_text(text)`、`:set_style({bg_color=0xRRGGBB,text_color=0xRRGGBB,radius=整数,bg_opa=0..255})`。空标签带背景可作卡片和条形图。按钮仅 `:on('clicked',fn)`，不可重复绑定。尺寸为正整数。先创建背景再创建文字。屏幕创建后务必 `screen:load()`。
 
 ## 验证
 

@@ -1,80 +1,122 @@
 local lv,t=require('lvgl'),require('terminal')
 lv.init()
 local s=lv.create_screen()
-local bg,card,fg,mint,warn=0x0D1827,0x1B3046,0xEFF5FC,0x72DFCC,0xFFBD76
+local bg,card,fg,mint,warn,dim=0x0B1724,0x1B3046,0xEFF5FC,0x72DFCC,0xFFBD76,0xA7BED5
 s:set_style({bg_color=bg,bg_opa=255})
-local function label(x,y,w,h,txt,c)
- local l=lv.label(s,{x=x,y=y,w=w,h=h,text=txt})
+local function label(y,h,c)
+ local l=lv.label(s,{x=32,y=y,w=656,h=h,text=''})
  l:set_style({text_color=c})
  return l
 end
-local title=label(32,68,656,48,'Agent  /  收件箱',mint)
-local state=label(32,119,656,48,'正在连接',fg)
-local buttons={}
-for i=1,7 do
- local foot=i>4
- local b=lv.button(s,{x=foot and 30+(i-5)*224 or 30,y=foot and 590 or 177+(i-1)*97,w=foot and 212 or 660,h=82,text=''})
- b:set_style({bg_color=card,text_color=fg,radius=17})
+local title,state,body=label(61,45,mint),label(111,45,dim),label(166,345,fg)
+local field=lv.textarea(s,{x=760,y=118,w=656,h=156,text=''})
+field:set_style({bg_color=card,bg_opa=255,text_color=fg,radius=15})
+local buttons,actions={},{}
+local busy=false
+for i=1,8 do
+ local b=lv.button(s,{x=760,y=0,w=90,h=72,text=''})
+ b:set_style({bg_color=card,text_color=fg,radius=15})
  buttons[i]=b
+ b:on('clicked',function() if not busy and actions[i] then actions[i]() end end)
 end
-local body=label(42,186,636,376,'',fg)
-local page,ref,d,busy,confirm=0,nil,nil,false,nil
+local function key(i,x,y,w,h,txt,fn,c)
+ local b=buttons[i]
+ b:set_size(w,h) b:set_pos(x,y) b:set_text(txt)
+ b:set_style({bg_color=c or card,text_color=c and bg or fg})
+ actions[i]=fn
+end
+local function foot(i,txt,fn,c)
+ key(i,28+((i-1)%4)*168,i<=4 and 508 or 598,158,78,txt,fn,c)
+end
+local page,ref,pos,d,confirm=0,nil,-1,nil,nil
+local composing=false
+local problem,retry,uncertain=nil,nil,false
 local names={idle='空闲',running='执行中',waiting='等待授权',end_turn='已完成',cancelled='已取消',interrupted='已中断',cancelling='取消中'}
-local function render()
- title:set_text('Agent  /  '..(d and d.profile or '收件箱')..(ref and '    '..ref or ''))
- state:set_text(not d and '暂不可用，稍后重试' or ref and (names[d.state] or d.state) or (#d.rows==0 and '暂无会话' or '会话列表    '..(page+1)))
- for i=1,4 do
-  local r=d and not ref and d.rows[i]
-  buttons[i]:set_pos(r and 30 or 760,177+(i-1)*97)
-  buttons[i]:set_text(r and (r.ref..'      '..(names[r.state] or r.state)) or '')
+local render,fetch
+local function list(n) page=n ref=nil pos=-1 confirm=nil d=nil fetch() end
+local function read(n) pos=n confirm=nil fetch() end
+local function resetdraft()
+ field:focus(false) field:set_pos(760,118) field:set_text('')
+ composing=false uncertain=false
+end
+local function compose() composing=true render() end
+local function editor()
+ title:set_text('写消息    /    Codex') state:set_text('')
+ field:set_pos(32,118) field:focus(true)
+ key(1,32,295,190,78,'放弃',function() resetdraft() read(-1) end)
+ key(2,449,295,238,78,'发送',function()
+  local text=field:get_text()
+  if #text==0 then title:set_text('请输入消息') return end
+  if #text>93 then title:set_text('内容过长    '..#text..' / 93 B') return end
+  field:focus(false) field:set_pos(760,118) title:set_text('发送中')
+  fetch('send '..ref..' '..d.op..' '..text)
+ end,mint)
+end
+local function overview()
+ title:set_text('Codex   /   会话')
+ state:set_text('第 '..(page+1)..' 页')
+ if #d.rows==0 then body:set_text('暂无会话。点击新建，开始对话。') end
+ for i,r in ipairs(d.rows) do
+  key(i,28,163+(i-1)*94,662,81,r.title..'    /    '..(names[r.state] or r.state),function() ref=r.ref d=nil read(-1) end)
  end
- local auth=d and d.token
- body:set_text(ref and d and (auth and ('工具申请    '..d.title..'\n\n仅限本次操作。详情不明确时请拒绝。') or d.text) or '')
- body:set_style({text_color=auth and warn or fg})
- if not ref and d and #d.rows==0 then body:set_text('从 NAS 发起对话后，可在这里查看进度、处理授权或取消任务。') end
- buttons[5]:set_pos((ref or page>0) and 30 or 760,590)
- buttons[6]:set_pos((ref or (d and d.more)) and 254 or 760,590)
- buttons[5]:set_text(ref and '会话列表' or '上一页')
- buttons[6]:set_text(not ref and '下一页' or auth and '拒绝' or d and d.state=='running' and '取消任务' or '刷新')
- buttons[7]:set_text(auth and d.allow and (confirm==auth and '确认允许' or '允许一次') or '退出')
- buttons[7]:set_style({text_color=auth and warn or mint})
+ if page>0 then foot(5,'上一页',function() list(page-1) end) end
+ if d.more then foot(6,'下一页',function() list(page+1) end) end
+ foot(7,'新建',function() fetch('create '..d.op) end,mint)
+ foot(8,'退出',t.exit)
 end
-local function fetch(cmd)
+local function detail()
+ title:set_text('Codex   /   '..ref)
+ state:set_text((names[d.state] or d.state)..'     '..(d.page+1)..' / '..d.total)
+ foot(5,'会话',function() list(0) end)
+ foot(8,'退出',t.exit)
+ if d.token then
+  body:set_text('工具申请    '..d.title..'\n\n仅限本次操作。详情不明确时请拒绝。')
+  foot(6,'拒绝',function() fetch('cancel_permission '..ref..' '..d.token) end)
+  if d.allow then foot(7,confirm==d.token and '确认允许' or '允许一次',function()
+   if confirm==d.token then fetch('allow_once '..ref..' '..d.token) else confirm=d.token render() end
+  end,warn) end
+  return
+ end
+ body:set_text(d.text)
+ if d.page>0 then foot(1,'上一页',function() read(d.page-1) end) end
+ if d.page+1<d.total then foot(2,'下一页',function() read(d.page+1) end) end
+ if pos~=-1 then foot(4,'最新',function() read(-1) end) end
+ foot(6,'刷新',function() read(pos) end)
+ if d.state=='running' then foot(7,'取消任务',function() fetch('cancel '..ref) end,warn)
+ elseif d.state~='cancelling' then foot(7,'写消息',compose,mint) end
+end
+render=function()
+ for i=1,8 do buttons[i]:set_pos(760,0) actions[i]=nil end
+ body:set_pos(32,163) body:set_size(656,339) body:set_text('')
+ if problem then
+  title:set_text('Codex   /   连接提示') state:set_text(problem)
+  body:set_text(uncertain and '请求结果未确认。重试使用相同编号，也可返回列表核对。' or '请检查 NAS 连接。')
+  foot(5,'会话',function() resetdraft() list(0) end)
+  foot(7,'重试',function() fetch(retry) end,mint) foot(8,'退出',t.exit)
+ elseif composing then editor()
+ elseif not d then title:set_text('Codex') state:set_text('正在读取')
+ elseif ref then detail() else overview() end
+end
+fetch=function(cmd)
  if busy then return end
- busy=true
- local ok=t.request('agent.inbox',cmd or (ref and 'view '..ref or 'list '..page),function(value,err)
+ local query=cmd or (ref and 'read '..ref..' '..pos or 'list '..page)
+ busy=true problem=nil
+ if not d then render() end
+ if cmd then state:set_text('正在提交') end
+ local function done(v,e)
   busy=false
-  d=value
-  if not d or d.token~=confirm then confirm=nil end
-  render()
- end)
- if not ok then busy=false d=nil confirm=nil render() end
-end
-for i,b in ipairs(buttons) do
- b:on('clicked',function()
-  if busy then return end
-  if i==7 then
-   if d and d.token and d.allow then
-    if confirm==d.token then confirm=nil fetch('allow_once '..ref..' '..d.token)
-    else confirm=d.token render() end
-   else t.exit() end
-   return
+  if not v then
+   retry=cmd uncertain=cmd~=nil confirm=nil problem='暂不可用    '..(e or '') render() return
   end
-  confirm=nil
-  if i<=4 then
-   if ref or not d or not d.rows[i] then return end
-   ref=d.rows[i].ref
-  elseif i==5 then
-   if ref then ref=nil elseif page>0 then page=page-1 end
-  elseif i==6 then
-   if ref and d and d.token then fetch('cancel_permission '..ref..' '..d.token) return end
-   if ref and d and d.state=='running' then fetch('cancel '..ref) return end
-   if not ref and d and d.more then page=page+1 end
-  end
-  d=nil render() state:set_text('正在读取') fetch()
- end)
+  if v.ref and not v.total then pos=-1 confirm=nil fetch() return end
+  if v.ref then ref=v.ref end
+  if cmd then resetdraft() pos=-1 end
+  if v.token~=confirm then confirm=nil end
+  d=v problem=nil retry=nil render()
+ end
+ local ok,err=t.request('agent.inbox',query,done)
+ if not ok then done(nil,err) end
 end
 s:load()
-render()
 fetch()
-t.every(2000,function() fetch() end)
+t.every(2000,function() if not composing and not problem and not busy then fetch() end end)
