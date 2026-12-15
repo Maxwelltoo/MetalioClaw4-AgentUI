@@ -3,7 +3,7 @@ set -eo pipefail
 cd "$(dirname "$0")"
 export HOME=$PWD/home TMPDIR=$PWD/tmp XDG_CACHE_HOME=$PWD/home/.cache EMCC_CORES=${EMCC_CORES:-6}
 mkdir -p "$HOME" "$TMPDIR" upstream/tools upstream/components/{common,lua_modules}
-SDK=emsdk-4.0.23
+SDK=${SIM_EMSDK_DIR:-emsdk-4.0.23}
 if [[ ! -f $SDK/.emscripten ]]; then
   if [[ ! -x $SDK/emsdk ]]; then curl -fsSL --retry 3 https://codeload.github.com/emscripten-core/emsdk/tar.gz/refs/tags/4.0.23 | tar xz; fi
   (cd "$SDK" && ./emsdk install 4.0.23 && ./emsdk activate 4.0.23)
@@ -23,6 +23,20 @@ fi
 for d in tools/lua_lvgl_web_sim components/common/esp_painter components/lua_modules/lua_module_{display,lvgl}; do
   rsync -aL "$src/$d/" "upstream/$d/"
 done
+# Patch the staging copy only; the pinned upstream checkout stays untouched.
+python3 - <<'PY'
+from pathlib import Path
+root=Path('upstream')
+module=root/'components/lua_modules/lua_module_lvgl/src/lua_module_lvgl.c'
+body=module.read_text()
+marker='    lua_lvgl_register_funcs(L, lua_lvgl_font_module_funcs);'
+if body.count(marker)!=1: raise SystemExit('unexpected ESP-Claw simulator module')
+module.write_text(body.replace(marker,marker+'\n    extern void metalio_bridge(lua_State *);\n    metalio_bridge(L);'))
+cmake=root/'tools/lua_lvgl_web_sim/CMakeLists.txt'
+# The simulator's TinyTTF keeps each font size's entire source in WASM memory.
+cmake.write_text(cmake.read_text()+'\ntarget_sources(esp_claw_sim PRIVATE "${PROJECT_SOURCE_DIR}/../../../bridge.c")\n'
+                 +'target_link_options(esp_claw_sim PRIVATE -sINITIAL_MEMORY=67108864)\n')
+PY
 if [[ -n ${LVGL_DIR:-} ]]; then
   rsync -aL "$LVGL_DIR/" lvgl/
 elif [[ ! -f lvgl/.complete ]]; then

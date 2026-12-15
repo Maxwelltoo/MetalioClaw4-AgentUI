@@ -2,7 +2,7 @@
   "id": "io.metalio.cards",
   "name": "卡片",
   "entry": "main.lua",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "capabilities": [
     "data.cards"
   ],

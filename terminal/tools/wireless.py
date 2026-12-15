@@ -49,7 +49,7 @@ def main():
     from client import Client, pair
     from power import decode
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['enroll','forget','logs','follow','status','address','receiver','capture','nu'])
+    parser.add_argument('action', choices=['enroll','forget','logs','follow','status','address','receiver','capture','nu','clock'])
     parser.add_argument('--ip', type=ipaddress.IPv4Address)
     args = parser.parse_args()
     if args.action == 'forget':
@@ -91,8 +91,8 @@ def main():
             ms,ack,usb,qi = map(int,line.split())
             print(ms,ack,usb,qi)
         return
-    if args.action == 'status':
-        c.command('status')
+    if args.action in ('status','clock'):
+        c.command(args.action)
         return
     last = 0
     boot = None

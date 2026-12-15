@@ -1,16 +1,24 @@
 -- Browser-side host. Keep the shared application byte-for-byte unchanged.
 local lv, system = require('lvgl'), require('system')
-local init = lv.init
-local font
-lv.init = function(...)
-    local result = init(...)
-    font = assert(lv.font_load('fonts/fusion-pixel-12px.ttf', {size=28, cache_size=128}))
-    lv.set_default_font(font)
+local function chunks(text,width)
+    assert(#text<=1024 and width>=32 and width<=128 and utf8.len(text))
+    local result,first={},1
+    for start,code in utf8.codes(text) do
+        if start-first+#utf8.char(code)>width then
+            result[#result+1]=text:sub(first,start-1);first=start
+        end
+    end
+    if first<=#text then result[#result+1]=text:sub(first) end
     return result
 end
 local pending, exiting, count = nil, false, 0
 local timer, subscribed, message
 package.loaded.terminal = {
+    theme=adapter.theme, ring=adapter.ring, keyboard_visible=adapter.keyboard_visible,
+    contains=function(s,needle) return s:find(needle,1,true)~=nil end,
+    fits=function(s) return type(s)=='string' and #s<=1024 and s:find('%S')~=nil and (utf8.len(s) or 257)<=256 end,
+    chunks=chunks,
+    voice=inbox and inbox.voice or function() return 'unavailable' end,
     every = function(ms, callback)
         if timer or ms < 1000 or ms > 60000 then return false, 'invalid timer' end
         timer = {ms=ms, callback=callback, due=system.millis()+ms}
@@ -29,12 +37,13 @@ package.loaded.terminal = {
         elseif argc == 2 then callback,text=text,nil end
         if argc>3 or type(callback)~='function' then return false, 'invalid_argument' end
         if pending or exiting then return false, 'busy' end
-        if name == 'session.send' then
+        local isInbox=inbox and name=='agent.inbox'
+        if name == 'session.send' or isInbox then
             if type(text)~='string' or #text<1 or #text>128 or text:find('%z') or not utf8.len(text) then
                 return false, 'invalid_argument'
             end
         elseif argc==3 then return false, 'invalid_argument' end
-        if argc>1 and not (simulatedData and simulatedData[name]) and name ~= 'session.send' and name ~= 'session.recv' and name ~= 'rpc.system.uptime' and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' and name ~= 'nas.status' then return false, 'unsupported' end
+        if argc>1 and not isInbox and not (simulatedData and simulatedData[name]) and name ~= 'session.send' and name ~= 'session.recv' and name ~= 'rpc.system.uptime' and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' and name ~= 'nas.status' then return false, 'unsupported' end
         pending = {name=name, text=text, callback=callback, due=system.millis()+250}
         return true
     end,
@@ -50,7 +59,11 @@ while not exiting do
     if pending and system.millis() >= pending.due then
         local callback, name, text = pending.callback, pending.name, pending.text
         pending = nil
-        if simulatedData and simulatedData[name] then
+        if inbox and name=='agent.inbox' then
+            local value,why=inbox.request(text)
+            callback(value,why)
+            print('INBOX_SIMULATED '..text:match('^%S+'))
+        elseif simulatedData and simulatedData[name] then
             local value=simulatedData[name]
             value.simulated=true
             callback(value,nil)

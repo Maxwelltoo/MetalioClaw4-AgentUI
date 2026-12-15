@@ -7,6 +7,9 @@
 
 static int blocks, replies, reads;
 static lv_obj_t *editing;
+static int ring_mode;
+static void ring(int mode) {ring_mode=mode;}
+static bool keyboard_visible(void) {return editing!=NULL;}
 static void keyboard(lv_obj_t *field, bool show) {
     if (show) editing=field;
     else if (editing==field) editing=NULL;
@@ -60,6 +63,8 @@ static const char *speech_state = "idle";
 static const char *fake_voice(const char *action, const char *value, const char **text) {
     (void)value;
     if (!strcmp(action, "cancel")) speech_state="idle";
+    if (!strcmp(action, "arm")) speech_state="armed";
+    if (!strcmp(action, "speak")) speech_state="playing";
     if (!strcmp(action, "record")) speech_state="recording";
     if (!strcmp(action, "finish")) speech_state="waiting";
     if (!strcmp(action, "poll") && !strcmp(speech_state,"waiting")) {
@@ -69,10 +74,15 @@ static const char *fake_voice(const char *action, const char *value, const char 
     return speech_state;
 }
 static void press_key(lv_obj_t *root, int index) {
-    lv_obj_send_event(lv_obj_get_child(root,4+index),LV_EVENT_CLICKED,NULL);
+    lv_obj_t *target=lv_obj_get_child(root,4+index);
+    lv_obj_update_layout(root);
+    CHECK(target && lv_obj_get_x(target)<720 && lv_obj_get_y(target)>=62);
+    lv_obj_send_event(target,LV_EVENT_CLICKED,NULL);
     for (int n=0;n<3;n++) {lv_tick_inc(20);lv_timer_handler();}
     CHECK(terminal_bindings_alive());
 }
+static unsigned parts, allowed;
+static bool ask;
 static int op;
 static bool bad_text;
 static cJSON *fixture;
@@ -81,8 +91,17 @@ static void *remote_begin(const char *name, const char *text, size_t n) {
     if (!strcmp(name, "agent.inbox")) {
         op = 5;
         const char *list = "{\"rows\":[{\"ref\":\"abc\",\"title\":\"试验\",\"state\":\"idle\"}]}";
-        const char *history = "{\"ref\":\"abc\",\"first\":2,\"total\":6,\"blocks\":[\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\"],\"state\":\"idle\",\"op\":\"abcdef0123456789\"}";
+        const char *history = "{\"ref\":\"abc\",\"first\":2,\"total\":6,\"roles\":[\"user\",\"agent\",\"user\",\"agent\"],\"blocks\":[\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\"],\"state\":\"end_turn\",\"op\":\"abcdef0123456789\"}";
         const char *raw = !strncmp(text,"list ",5) ? list : history;
+        if (!strncmp(text,"part ",5)) {
+            CHECK(n<=128);
+            if (++parts==1) {
+                CHECK(strstr(text," 0 0 "));
+                raw="{\"part\":0}";
+            } else { CHECK(parts==2 && strstr(text," 1 1 ")); ask=true; }
+        }
+        if (!strcmp(text,"allow_once abc unique")) { ++allowed;ask=false; }
+        if (ask) raw="{\"ref\":\"abc\",\"token\":\"unique\",\"title\":\"Demo\",\"allow\":true,\"state\":\"waiting\",\"blocks\":[\"a\"],\"first\":0,\"total\":1}";
         fixture = terminal_parse_object(raw, strlen(raw));
         CHECK(fixture);
     } else if (!strcmp(name, "session.send")) {
@@ -264,7 +283,7 @@ int main(int argc, char **argv) {
     host.remote = &remote;
     test_scroll(parent, &host);
     test_remote(parent, &host);
-    host.keyboard=keyboard;
+    host.keyboard=keyboard;host.keyboard_visible=keyboard_visible;host.ring=ring;
     const char input[]="local l=require('lvgl');l.init();local s=l.create_screen();s:load();"
       "local text='一二三四五六七八九十你好';local a=require('terminal').chunks(text,32);"
       "assert(#a==2 and #a[1]==30 and a[1]..a[2]==text);"
@@ -282,6 +301,33 @@ int main(int argc, char **argv) {
     CHECK(!blocks && !*terminal_bindings_error() && !fixture);
     const char *bad[] = {"{}x", "[]", "{\"x\":null}", "{\"k\":[[[[[[1]]]]]]}", "{\"k\":\"\\u0000\"}"};
     for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);++i) CHECK(!terminal_parse_object(bad[i],strlen(bad[i])));
+    static uint8_t assets[12289];
+    const char *path=getenv("METALIO_TODAY_ASSETS");
+    size_t bytes=0;
+    if (path && *path) {
+        FILE *f=fopen(path,"rb");CHECK(f);
+        bytes=fread(assets,1,sizeof(assets),f);
+        CHECK(bytes && bytes<sizeof(assets) && feof(f) && !ferror(f));fclose(f);
+        host.assets=assets;host.assets_size=bytes;
+        const char *icons="local l=require('lvgl');l.init();local s=l.create_screen();"
+           "local i=l.image(s,{src='sun',x=1,y=2});i:set_src('rain');i:set_src('cloud');"
+           "local b=l.bar(s,{value=0,w=120,h=15});b:set_value(100);"
+           "local k=l.button(s,{text='@mic'});k:set_text('@back');k:set_text('OK');s:load()";
+        for (int i=0;i<3;i++) {
+            CHECK(terminal_bindings_start(parent,icons,strlen(icons),&host,NULL,0));
+            lv_obj_t *root=lv_obj_get_child(parent,0);
+            lv_refr_now(d);
+            CHECK(lv_bar_get_value(lv_obj_get_child(root,1))==100);
+            CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(lv_obj_get_child(root,2),0)),"OK"));
+            terminal_bindings_stop();CHECK(!blocks && !lv_obj_get_child_count(parent));
+        }
+        const char *invalid[]={"local l=require('lvgl');l.init();local s=l.create_screen();s:load();l.image(s,{src='missing'})",
+            "local l=require('lvgl');l.init();local s=l.create_screen();s:load();l.bar(s,{value=0,w=120,h=15}):set_value(101)"};
+        for (int i=0;i<2;i++) {
+            CHECK(!terminal_bindings_start(parent,invalid[i],strlen(invalid[i]),&host,NULL,0));
+            CHECK(!blocks && !lv_obj_get_child_count(parent));
+        }
+    }
     for (int i = 1; i < argc; ++i) {
         FILE *file = fopen(argv[i], "rb");
         CHECK(file);
@@ -289,6 +335,9 @@ int main(int argc, char **argv) {
         size_t len = fread(source, 1, sizeof(source), file);
         CHECK(feof(file) && !ferror(file) && len < sizeof(source));
         fclose(file);
+        bool today=strstr(argv[i],"apps/today/")!=NULL;
+        if (today && !bytes) { fprintf(stderr,"Today skipped: METALIO_TODAY_ASSETS not supplied\n");continue; }
+        host.assets=today ? assets : NULL;host.assets_size=today ? bytes : 0;
         host.inbox = strstr(argv[i], "apps/inbox/") != NULL;
         host.voice = host.inbox ? fake_voice : NULL;
         CHECK(terminal_bindings_start(parent, source, len, &host, NULL, 0));
@@ -303,11 +352,12 @@ int main(int argc, char **argv) {
             for(int n=0;n<5;n++){lv_tick_inc(300);lv_timer_handler();}
             CHECK(lv_obj_get_scroll_y(chat)==60);
             press_key(root,7);
-            CHECK(editing);
+            CHECK(editing && lv_obj_get_x(chat)==34 && lv_obj_get_height(chat)==124);
+            CHECK(lv_obj_get_scroll_y(chat)==60);
             press_key(root,4);
-            CHECK(!strcmp(speech_state,"recording"));
+            CHECK(!editing && ring_mode==2 && !strcmp(speech_state,"recording"));
             press_key(root,4);
-            CHECK(!strcmp(speech_state,"waiting"));
+            CHECK(editing && ring_mode==1 && !strcmp(speech_state,"waiting"));
             lv_textarea_set_text(editing,"手写");
             lv_tick_inc(1010);lv_timer_handler();
             CHECK(!strcmp(speech_state,"result"));
@@ -318,7 +368,25 @@ int main(int argc, char **argv) {
             press_key(root,7);
             CHECK(editing && !strcmp(lv_textarea_get_text(editing),"手写转写"));
             press_key(root,4);press_key(root,3);
-            CHECK(!strcmp(speech_state,"idle"));
+            CHECK(!strcmp(speech_state,"idle") && editing && ring_mode==0);
+            lv_textarea_set_text(editing, "");
+            editing=NULL;lv_tick_inc(1050);lv_timer_handler();
+            lv_obj_update_layout(root);
+            CHECK(lv_obj_get_height(chat)==434);
+            press_key(root,3);CHECK(!strcmp(speech_state,"playing"));
+            press_key(root,3);CHECK(!strcmp(speech_state,"idle"));
+            press_key(root,2);CHECK(!strcmp(speech_state,"recording") && ring_mode==2);
+            press_key(root,3);CHECK(!editing && ring_mode==0);
+            press_key(root,7);CHECK(editing);
+            char long_message[101];memset(long_message,'m',100);long_message[100]=0;
+            lv_textarea_set_text(editing,long_message);
+            press_key(root,2);
+            for(int n=0;n<5;n++){lv_tick_inc(20);lv_timer_handler();}
+            CHECK(parts==2 && !editing && ring_mode==3);
+            press_key(root,7);CHECK(!allowed);
+            press_key(root,7);CHECK(allowed==1 && ring_mode==0);
+            press_key(root,5);CHECK(!editing);
+            press_key(root,1);CHECK(terminal_bindings_alive());
         }
         for (int n = 0; n < 4; ++n) { lv_tick_inc(20); lv_timer_handler(); }
         if (strstr(argv[i], "nas-monitor")) {

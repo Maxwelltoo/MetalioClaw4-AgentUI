@@ -1,4 +1,8 @@
 #include "daemon_link.h"
+#include "clock_sync.h"
+#include <cstdlib>
+#include <ctime>
+#include <sys/time.h>
 #include "nas_snapshot.h"
 #include "data_object.h"
 #include "board.h"
@@ -75,6 +79,7 @@ struct Connection;
 bool VoiceExchange(Connection&,const Link&,VoiceJob&,const uint8_t*);
 struct Connection {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int64_t sent_us = 0;
     ~Connection() { if (fd >= 0) close(fd); }
     bool Transfer(uint8_t* bytes, size_t n, bool sending = false) {
         while (n) {
@@ -88,6 +93,7 @@ struct Connection {
     bool Exchange(const Link& link, uint8_t op, Job* job, uint8_t* data, VoiceJob* voice=nullptr) {
         if (fd < 0) return false;
         timeval timeout{1, 500000};
+        if (op == clock_sync::kOp) timeout = {0, 500000};
         sockaddr_in local{};
         local.sin_family = AF_INET;
         local.sin_addr.s_addr = station->load();
@@ -112,19 +118,21 @@ struct Connection {
         }
         size_t n = 0;
         if (psa_aead_encrypt(link.key, PSA_ALG_GCM, wire, 12, aad, 16, req, sizeof(req), wire+12, 160, &n) != PSA_SUCCESS || n != 160) return false;
+        if (op == clock_sync::kOp) sent_us = esp_timer_get_time();
         if (!Transfer(wire, sizeof(wire), true)) return false;
         if (voice) return VoiceExchange(*this,link,*voice,aad);
         // Only a metric request can start a bounded, cold Linux collector.
-        if (op == 1 || op >= 5) {
+        const bool large = op == 5 || op == 6;
+        if (op == 1 || large) {
             timeout = {15, 0};
             if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return false;
         }
         // Only this worker uses the two fixed PSRAM buffers.
         static EXT_RAM_BSS_ATTR uint8_t packet[3077+28];
-        size_t size = op >= 5 ? 3077 : 144;
+        size_t size = large ? 3077 : 144;
         if (!Transfer(packet, size+28)) return false;
         return psa_aead_decrypt(link.key, PSA_ALG_GCM, packet, 12, aad, sizeof(aad), packet+12, size+16, data, size, &n) == PSA_SUCCESS &&
-               n == size && data[0] == 1 && data[1] == op && data[2] <= 4 && (op >= 5 || data[3] <= 128);
+               n == size && data[0] == 1 && data[1] == op && data[2] <= 4 && (large || data[3] <= 128);
     }
 };
 #include "voice_link.inc"
@@ -144,22 +152,49 @@ void Complete(Job& job, const uint8_t* data) {
         memcpy(job.result.text, data+4, data[3]);
     } else if (job.op != 3 || data[3]) job.error = "invalid_reply";
 }
+// The network worker never touches LVGL. Existing localtime_r consumers receive
+// Taiwan time; all deadlines, age checks and polling keep using esp_timer.
+bool ApplyClock(const uint8_t (&reply)[144], int64_t elapsed) {
+    int64_t utc_us = 0;
+    if (!clock_sync::Decode(reply, sizeof(reply), elapsed, utc_us)) return false;
+    static bool zone_set = false;
+    if (!zone_set) {
+        if (setenv("TZ", clock_sync::kTimezone, 1)) return false;
+        tzset();
+        zone_set = true;
+    }
+    timeval current{};
+    if (!gettimeofday(&current, nullptr)) {
+        const int64_t delta = utc_us - (int64_t(current.tv_sec)*1000000 + current.tv_usec);
+        if (delta > -200000 && delta < 200000) return true;
+    }
+    timeval tv{};
+    tv.tv_sec = utc_us / 1000000;
+    tv.tv_usec = utc_us % 1000000;
+    return settimeofday(&tv, nullptr) == 0;
+}
 void Run(void*) {
     Link link;
     unsigned loaded = ~0u, previous = 0;
     int64_t next = 0;
+    clock_sync::Schedule sync;
+    uint32_t last_ip = 0;
     for (;;) {
         auto r = revision.load();
-        if (loaded != r) { link.Load(); loaded = r; next = 0; }
+        if (loaded != r) { link.Load(); loaded = r; next = 0; sync.Reset(); }
         auto sub = subscription.load();
         if (sub != previous) { previous = sub; next = 0; }
         Job* job = pending.exchange(nullptr);
         auto now = esp_timer_get_time();
-        bool online = link.configured && station->load() && !StandbyView::IsScreenOff();
+        const uint32_t ip = station->load();
+        if (last_ip != ip) { sync.Reset(); next = 0; last_ip = ip; }
+        bool online = link.configured && ip && !StandbyView::IsScreenOff();
         if (online && (job || now >= next)) {
             uint8_t op = job ? job->op : (sub & 1);
             static EXT_RAM_BSS_ATTR uint8_t reply[3077];
             const bool valid = Connection().Exchange(link, op, job, reply) && revision.load() == r;
+            if (valid) sync.connected = true;
+            else if (!job) sync.Reset();
             if (job) {
                 if (valid) Complete(*job, reply);
             } else {
@@ -175,7 +210,19 @@ void Run(void*) {
             }
         }
         if (job) { job->ready.store(true); job->Drop(); }
-        if (!online) next = 0;
+        if (!online) { next = 0; sync.Reset(); }
+        // Give application requests priority and finish their callbacks before
+        // sending an optional clock probe. An older daemon replies DENIED.
+        if (sync.Ready(esp_timer_get_time()) && !pending.load() && revision.load()==r &&
+            station->load()==ip && !StandbyView::IsScreenOff()) {
+            uint8_t clock_reply[144]{};
+            Connection probe;
+            const bool valid = probe.Exchange(link,clock_sync::kOp,nullptr,clock_reply) &&
+                               revision.load()==r && station->load()==ip;
+            const auto received = esp_timer_get_time();
+            const bool synced = valid && ApplyClock(clock_reply,received-probe.sent_us);
+            sync.Snooze(received,synced,valid && clock_reply[2]==2);
+        }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     }
 }

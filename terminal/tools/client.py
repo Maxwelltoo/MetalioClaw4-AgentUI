@@ -5,7 +5,7 @@ from serial.tools.list_ports import comports
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
-OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer','power','logs','receiver')
+OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer','power','logs','receiver','clock')
 
 
 def pair(key=None, timeout=12, *, persist=False, control=None):
@@ -85,8 +85,8 @@ class Client:
         print(data,flush=True)
         return data
 
-    def snapshot(self,path):
-        data,pixels=self.call('snapshot')
+    def snapshot(self,path,*,system=False):
+        data,pixels=self.call('snapshot',x=int(system))
         image=Image.frombytes('RGB',(720,720),pixels,'raw','BGR;16')
         image.save(path)
         print(path,data['ms'],'ms',flush=True)

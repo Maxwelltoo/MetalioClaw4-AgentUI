@@ -259,7 +259,55 @@ static int fits(lua_State *L)
     lua_pushboolean(L, content && count <= 256 && n <= 1024);
     return 1;
 }
+const uint8_t *terminal_assets(size_t *size)
+{
+    *size = app.host.assets_size;
+    return app.host.assets;
+}
+void terminal_style_button(lv_obj_t *obj)
+{
+    if (app.host.button) app.host.button(obj);
+}
+const lv_font_t *terminal_icon_font(void)
+{
+    return app.host.icon_font ? app.host.icon_font : LV_FONT_DEFAULT;
+}
+const lv_font_t *terminal_font(int index)
+{
+    return app.host.font ? app.host.font(index) : LV_FONT_DEFAULT;
+}
+static int theme(lua_State *L)
+{
+    static const char *names[] = {"bg","card","raised","text","muted","accent","ink","warning","danger","green"};
+    static const uint32_t fallback[] = {0x101211,0x191c1a,0x222624,0xf3f2ed,0xa2a59f,0xff6d00,0x101211,0xf0b449,0xff5b51,0x5bdba0};
+    const uint32_t *colors = app.host.palette ? app.host.palette : fallback;
+    lua_createtable(L,0,10);
+    for (size_t i=0; i<sizeof(names)/sizeof(*names); ++i) {
+        lua_pushinteger(L,colors[i]);
+        lua_setfield(L,-2,names[i]);
+    }
+    return 1;
+}
+static int set_ring(lua_State *L)
+{
+    static const char *const states[] = {"idle","working","recording","waiting","error",NULL};
+    int mode = luaL_checkoption(L,1,NULL,states);
+    if (app.host.ring && !app.exit_requested) app.host.ring(mode);
+    return 0;
+}
+static int keyboard_visible(lua_State *L)
+{
+    lua_pushboolean(L,app.host.keyboard_visible && app.host.keyboard_visible());
+    return 1;
+}
+static int contains(lua_State *L)
+{
+    const char *text=luaL_checkstring(L,1), *part=luaL_checkstring(L,2);
+    lua_pushboolean(L,strstr(text,part)!=NULL);
+    return 1;
+}
 static const luaL_Reg terminal_api[] = {
+    {"theme",theme}, {"ring",set_ring}, {"keyboard_visible",keyboard_visible}, {"contains",contains},
     {"fits", fits},
     {"voice", voice},
     {"chunks", chunks},
@@ -353,6 +401,7 @@ void terminal_bindings_stop(void)
 {
     if (app.closing || !app.L) return;
     app.closing = true;
+    if (app.host.ring) app.host.ring(0);
     if (app.host.voice) app.host.voice("cancel", NULL, NULL);
     if (app.timer) lv_timer_delete(app.timer);
     if (app.job) release_job();

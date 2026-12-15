@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-const app=readFileSync('../examples/nas/main.lua'), host=readFileSync('host.lua','utf8');
+const app=readFileSync('../examples/nas/main.lua'), host=hostFor('../examples/nas/main.lua');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const types={html:'text/html; charset=utf-8',js:'text/javascript',wasm:'application/wasm',data:'application/octet-stream'};
 const server=createServer((req,res)=>{
@@ -72,11 +72,11 @@ try {
  },Array.from(readFileSync('../apps/nas-monitor/main.lua')));
  await wait('NAS_SIMULATED');
  await capture('resources');
- await click(370,624);
+ await click(550,654);
  await page.waitForFunction(()=>document.querySelector('#log').value.split('NAS_SIMULATED').length>=3,null,{timeout:5000});
  await capture('tasks');
  assert.notEqual(frames.resources,frames.tasks);
- await click(590,624);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+ await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  for(const slug of ['today','magpie','cards']) {
    const path=`../apps/${slug}/main.lua`;
    await page.evaluate(({bytes,host})=>{
@@ -85,14 +85,28 @@ try {
    },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
    await wait('DATA_SIMULATED data.'+slug);await capture(slug);
    if(slug==='magpie') {
-     for(const [x,suffix] of [[226,'models'],[360,'trend'],[494,'quota']]) {
-       await click(x,630);await capture(suffix);assert.notEqual(frames[slug],frames[suffix]);
+     for(const [x,suffix] of [[338,'models'],[480,'trend'],[622,'quota']]) {
+       await click(x,654);await capture(suffix);assert.notEqual(frames[slug],frames[suffix]);
      }
    } else {
-     await click(180,slug==='cards'?410:630);await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug);
+     await click(350,slug==='cards'?420:654);await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug);
    }
-   await click(610,630);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+   await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  }
+ const path='../apps/inbox/main.lua';
+ await page.evaluate(({bytes,host})=>{
+   espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
+   window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
+ },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
+ await wait('INBOX_SIMULATED list');await capture('sessions');
+ await click(300,200);await wait('INBOX_SIMULATED window');await capture('chat');
+ await click(644,104);await wait('RING_SIMULATED recording');await capture('recording');
+ await click(462,654);await wait('VOICE_SIMULATED waiting');await capture('transcribing');
+ await wait('VOICE_SIMULATED result');await capture('transcript');
+ await click(644,334);await wait('INBOX_SIMULATED part');await capture('sending');
+ await click(129,654);await wait('INBOX_SIMULATED cancel');await capture('cancelled');
+ await click(74,650);await page.waitForFunction(()=>document.querySelector('#log').value.split('INBOX_SIMULATED list').length>=3);
+ await click(74,650);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
 } catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}

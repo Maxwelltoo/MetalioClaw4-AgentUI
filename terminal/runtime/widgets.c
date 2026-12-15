@@ -7,29 +7,54 @@
 #include "widgets.h"
 #include "lauxlib.h"
 #include <string.h>
+#include <stdlib.h>
+#include "app_assets.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
+
+extern const uint8_t *terminal_assets(size_t *size);
+extern void terminal_style_button(lv_obj_t *obj);
+extern const lv_font_t *terminal_icon_font(void);
+extern const lv_font_t *terminal_font(int index);
 
 #define OBJ_META "terminal.widget"
 enum { MAX_WIDGETS = 32 };
-typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER } kind_t;
+typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER, IMAGE, BAR } kind_t;
 typedef struct {
     lv_obj_t *obj, *text;
     kind_t kind;
     int click;
+    lv_image_dsc_t *image;
+    const uint8_t *runs;
 } widget_t;
 
 static struct {
     widget_t widgets[MAX_WIDGETS];
     unsigned count;
+    size_t image_bytes;
     bool initialized, loaded, expired;
     void (*keyboard)(lv_obj_t *, bool);
     void (*enqueue)(int);
     void (*on_delete)(void);
 } ui;
 
+static void release_image(widget_t *w)
+{
+    if (!w->image) return;
+    lv_image_cache_drop(w->image);
+    lv_image_header_cache_drop(w->image);
+    ui.image_bytes -= w->image->data_size;
+    free(w->image);
+    w->image = NULL;
+    w->runs = NULL;
+}
+
 static void deleted(lv_event_t *event)
 {
     widget_t *w = lv_event_get_user_data(event);
     if (w->kind == TEXTAREA && ui.keyboard) ui.keyboard(w->obj, false);
+    release_image(w);
     w->obj = NULL;
     w->text = NULL;
     ui.expired = true;
@@ -104,10 +129,92 @@ static int get_text(lua_State *L)
     lua_pushstring(L, lv_textarea_get_text(w->obj));
     return 1;
 }
+static void button_caption(widget_t *w, const char *text)
+{
+    /* The board's FontAwesome subset and LVGL have different arrow codepoints. */
+    static const struct { const char *name, *board, *symbol, *fallback; uint32_t code, alt; } icons[] = {
+        {"@back", "\xef\x84\x84", LV_SYMBOL_LEFT, "<", 0xf104, 0xf053},
+        {"@mic", "\xef\x84\xb0", LV_SYMBOL_AUDIO, "听写", 0xf130, 0xf001},
+        {"@send", "\xef\x81\xa2", LV_SYMBOL_UP, "发送", 0xf062, 0xf077},
+        {"@list", LV_SYMBOL_LIST, LV_SYMBOL_LIST, "列表", 0xf00b, 0xf00b},
+        {"@stop", LV_SYMBOL_STOP, LV_SYMBOL_STOP, "停止", 0xf04d, 0xf04d},
+        {"@down", "\xef\x84\x87", LV_SYMBOL_DOWN, "收起", 0xf107, 0xf078},
+        {"@play", LV_SYMBOL_PLAY, LV_SYMBOL_PLAY, "朗读", 0xf04b, 0xf04b},
+        {"@plus", LV_SYMBOL_PLUS, LV_SYMBOL_PLUS, "+", 0xf067, 0xf067},
+    };
+    const lv_font_t *font = lv_obj_get_style_text_font(w->obj, LV_PART_MAIN);
+    if (*text == '@') for (unsigned i=0; i<sizeof(icons)/sizeof(icons[0]); ++i) {
+        if (strcmp(text, icons[i].name)) continue;
+        const lv_font_t *icon_font = terminal_icon_font();
+        lv_font_glyph_dsc_t glyph = {0};
+        if (icon_font && lv_font_get_glyph_dsc(icon_font, &glyph, icons[i].code, 0) && !glyph.is_placeholder) {
+            text = icons[i].board;
+            font = icon_font;
+        } else if (lv_font_get_glyph_dsc(LV_FONT_DEFAULT, &glyph, icons[i].alt, 0) && !glyph.is_placeholder) {
+            text = icons[i].symbol;
+            font = LV_FONT_DEFAULT;
+        } else text = icons[i].fallback;
+        break;
+    }
+    if (font != lv_obj_get_style_text_font(w->text, LV_PART_MAIN)) lv_obj_set_style_text_font(w->text, font, 0);
+    if (strcmp(lv_label_get_text(w->text), text)) lv_label_set_text(w->text, text);
+}
+
+static void image_source(lua_State *L, widget_t *w, const char *name)
+{
+    size_t size = 0;
+    const uint8_t *section = terminal_assets(&size);
+    app_icon_t icon = {0};
+    if (!app_assets_find(section, size, name, &icon)) luaL_error(L, "missing or invalid app image");
+    if (icon.runs == w->runs) return;
+    size_t bytes = icon.width * icon.height * 4;
+    size_t old = w->image ? w->image->data_size : 0;
+    if (ui.image_bytes - old + bytes > 288 * 1024) luaL_error(L, "image budget exceeded");
+#ifdef ESP_PLATFORM
+    lv_image_dsc_t *image = heap_caps_malloc(sizeof(*image)+bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    lv_image_dsc_t *image = malloc(sizeof(*image)+bytes);
+#endif
+    if (!image) luaL_error(L, "image allocation failed");
+    uint8_t *data = (uint8_t *)(image + 1);
+    if (!app_icon_runs(&icon, data)) { free(image); luaL_error(L, "invalid image data"); }
+    *image = (lv_image_dsc_t){
+        .header = {.magic=LV_IMAGE_HEADER_MAGIC, .cf=LV_COLOR_FORMAT_ARGB8888,
+                   .w=icon.width, .h=icon.height, .stride=icon.width*4},
+        .data_size=bytes, .data=data,
+    };
+    lv_image_set_src(w->obj, image);
+    if (lv_image_get_src(w->obj) != image) { free(image); luaL_error(L, "image source failed"); }
+    release_image(w);
+    w->image = image;
+    w->runs = icon.runs;
+    ui.image_bytes += bytes;
+}
+
+static int set_src(lua_State *L)
+{
+    widget_t *w = check(L);
+    if (w->kind != IMAGE) return luaL_error(L,"expected image");
+    image_source(L, w, text_arg(L,2));
+    return ok(L);
+}
+static int progress(lua_State *L, int index)
+{
+    lua_Integer value = luaL_checkinteger(L,index);
+    if (value < 0 || value > 100) return luaL_error(L,"expected progress 0..100");
+    return (int)value;
+}
+static int set_value(lua_State *L)
+{
+    widget_t *w = check(L);
+    if (w->kind != BAR) return luaL_error(L,"expected bar");
+    lv_bar_set_value(w->obj, progress(L,2), LV_ANIM_OFF);
+    return ok(L);
+}
 static int make_widget(lua_State *L, kind_t kind)
 {
     widget_t *parent = check(L);
-    bool child = parent->kind == CONTAINER && (kind == LABEL || kind == BUTTON);
+    bool child = parent->kind == CONTAINER && (kind == LABEL || kind == BUTTON || kind == IMAGE || kind == BAR);
     if ((!child && parent->kind != SCREEN) || ui.count >= MAX_WIDGETS)
         return luaL_error(L, "invalid widget parent or no available slot");
     if (lua_isnoneornil(L, 2)) { lua_settop(L, 1); lua_newtable(L); }
@@ -125,7 +232,17 @@ static int make_widget(lua_State *L, kind_t kind)
             return luaL_error(L, "expected vertical viewport with width and height");
         lua_pop(L, 1);
     }
-    lua_getfield(L, 2, "text");
+    int value = 0;
+    if (kind == BAR) {
+        if (xywh[2] == LV_SIZE_CONTENT || xywh[3] == LV_SIZE_CONTENT)
+            return luaL_error(L,"bar requires width and height");
+        lua_getfield(L,2,"value");
+        if (!lua_isnil(L,-1)) value = progress(L,-1);
+        lua_pop(L,1);
+    }
+    if (kind == IMAGE && (xywh[2]!=LV_SIZE_CONTENT || xywh[3]!=LV_SIZE_CONTENT))
+        return luaL_error(L,"app images use natural size");
+    lua_getfield(L, 2, kind == IMAGE ? "src" : "text");
     const char *text = lua_isnil(L, -1) ? "" : text_arg(L, -1);
     widget_t *w = &ui.widgets[ui.count++];
     *(widget_t **)lua_newuserdatauv(L, sizeof(widget_t *), 0) = w;
@@ -133,6 +250,8 @@ static int make_widget(lua_State *L, kind_t kind)
     w->kind = kind;
     w->click = LUA_NOREF;
     lv_obj_t *obj = kind == CONTAINER ? lv_obj_create(parent->obj) :
+                    kind == IMAGE ? lv_image_create(parent->obj) :
+                    kind == BAR ? lv_bar_create(parent->obj) :
                     kind == TEXTAREA ? lv_textarea_create(parent->obj) :
                     kind == BUTTON ? lv_button_create(parent->obj) : lv_label_create(parent->obj);
     if (!obj) return luaL_error(L, "widget allocation failed");
@@ -148,10 +267,19 @@ static int make_widget(lua_State *L, kind_t kind)
         lv_obj_set_scroll_dir(obj, LV_DIR_VER);
         lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_ACTIVE);
     }
+    if (kind == BUTTON) terminal_style_button(obj);
     lv_obj_set_style_text_font(obj, lv_obj_get_style_text_font(parent->obj, LV_PART_MAIN), 0);
     lv_obj_set_pos(obj, xywh[0], xywh[1]);
     lv_obj_set_size(obj, xywh[2], xywh[3]);
     if (kind == CONTAINER) return 1;
+    if (kind == IMAGE) { image_source(L,w,text); return 1; }
+    if (kind == BAR) {
+        lv_bar_set_range(obj,0,100);
+        lv_bar_set_value(obj,value,LV_ANIM_OFF);
+        lv_obj_set_style_bg_opa(obj,LV_OPA_COVER,LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(obj,LV_OPA_COVER,LV_PART_INDICATOR);
+        return 1;
+    }
     /* Adapted from ESP-Claw lua_lvgl_core_widgets.c:262-269. */
     if (kind == TEXTAREA) {
         lv_textarea_set_max_length(obj, 256);
@@ -167,12 +295,14 @@ static int make_widget(lua_State *L, kind_t kind)
     } else {
         lv_obj_t *label = lv_label_create(obj);
         if (!label) return luaL_error(L, "button label allocation failed");
-        lv_label_set_text(label, text);
-        lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
         w->text = label;
+        button_caption(w,text);
+        lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
     }
     return 1;
 }
+static int image_new(lua_State *L) { return make_widget(L, IMAGE); }
+static int bar_new(lua_State *L) { return make_widget(L, BAR); }
 static int container_new(lua_State *L) { return make_widget(L, CONTAINER); }
 static int textarea_new(lua_State *L) { return make_widget(L, TEXTAREA); }
 static int label_new(lua_State *L) { return make_widget(L, LABEL); }
@@ -183,6 +313,7 @@ static int set_text(lua_State *L)
     if (w->kind == TEXTAREA) { lv_textarea_set_text(w->obj, text_arg(L, 2)); return ok(L); }
     if (!w->text) return luaL_error(L, "expected text widget");
     const char *text = text_arg(L, 2);
+    if (w->kind == BUTTON) { button_caption(w,text); return ok(L); }
     if (strcmp(lv_label_get_text(w->text), text)) lv_label_set_text(w->text, text);
     return ok(L);
 }
@@ -195,6 +326,7 @@ static int set_pos(lua_State *L)
 static int set_size(lua_State *L)
 {
     widget_t *w = check(L);
+    if (w->kind == IMAGE) return luaL_error(L,"app images use natural size");
     bool automatic = w->kind == LABEL && lua_type(L, 3) == LUA_TSTRING && !strcmp(text_arg(L, 3), "auto");
     lv_obj_set_size(w->obj, pixel(L, 2, true), automatic ? LV_SIZE_CONTENT : pixel(L, 3, true));
     return ok(L);
@@ -277,15 +409,30 @@ static int set_style(lua_State *L)
             lua_Integer v = luaL_checkinteger(L, -1);
             if (v < 0 || v > (i < 2 ? 0xffffff : 255)) return luaL_error(L, "style range");
             if (i == 0) lv_obj_set_style_bg_color(w->obj, lv_color_hex(v), 0);
-            if (i == 1) lv_obj_set_style_text_color(w->text ? w->text : w->obj, lv_color_hex(v), 0);
+            if (i == 1 && w->kind == BAR) lv_obj_set_style_bg_color(w->obj,lv_color_hex(v),LV_PART_INDICATOR);
+            else if (i == 1) lv_obj_set_style_text_color(w->text ? w->text : w->obj, lv_color_hex(v), 0);
             if (i == 2) lv_obj_set_style_bg_opa(w->obj, v, 0);
             if (i == 3) lv_obj_set_style_radius(w->obj, v, 0);
+            if (i == 3 && w->kind == BAR) lv_obj_set_style_radius(w->obj,v,LV_PART_INDICATOR);
         }
         lua_pop(L, 1);
     }
+    lua_getfield(L,2,"font");
+    if (!lua_isnil(L,-1)) {
+        static const char *const fonts[] = {"small","body","title","large",NULL};
+        const lv_font_t *font = terminal_font(luaL_checkoption(L,-1,NULL,fonts));
+        if (font) {
+            const lv_font_t *previous = lv_obj_get_style_text_font(w->obj,0);
+            bool update_label = w->kind == BUTTON && lv_obj_get_style_text_font(w->text,0) == previous;
+            lv_obj_set_style_text_font(w->obj,font,0);
+            if (update_label) lv_obj_set_style_text_font(w->text,font,0);
+        }
+    }
+    lua_pop(L,1);
     return ok(L);
 }
 static const luaL_Reg methods[] = {
+    {"set_value", set_value}, {"set_src", set_src},
     {"set_style", set_style}, {"get_text", get_text}, {"focus", focus},
     {"set_pos", set_pos}, {"set_size", set_size}, {"set_text", set_text},
     {"height", height}, {"content_height", content_height}, {"scrolling", scrolling},
@@ -294,6 +441,7 @@ static const luaL_Reg methods[] = {
     {"load", load_screen}, {"on", on}, {NULL, NULL}
 };
 static const luaL_Reg ui_api[] = {
+    {"image", image_new}, {"bar", bar_new},
     {"init", init}, {"create_screen", create_screen}, {"label", label_new},
     {"button", button_new}, {"textarea", textarea_new}, {"container", container_new}, {NULL, NULL}
 };

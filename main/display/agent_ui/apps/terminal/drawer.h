@@ -2,6 +2,10 @@
 #include "lvgl.h"
 #include "terminal_host/catalog.h"
 #include "esp_heap_caps.h"
+#include "agent_ui/components/haptic_feedback.h"
+#include "agent_ui/core/fonts.h"
+#include "agent_ui/core/theme.h"
+#include <font_awesome.h>
 #include <cstdlib>
 
 namespace agent_ui {
@@ -11,35 +15,56 @@ class AppDrawer {
     int selection_ = -1;
     int focused_ = -1;
     bool active_ = false;
-    static void Style(lv_obj_t* obj, int x, int y, int w, int h, uint32_t color) {
-        lv_obj_remove_style_all(obj);
-        lv_obj_set_pos(obj,x,y);
-        lv_obj_set_size(obj,w,h);
-        lv_obj_remove_flag(obj,LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_bg_color(obj,lv_color_hex(color),0);
-        lv_obj_set_style_bg_opa(obj,LV_OPA_COVER,0);
-    }
-    static void Label(lv_obj_t* parent, int x, int y, int w, const char* text, uint32_t color) {
+    static void Label(lv_obj_t* parent, int y, int w, const char* text, uint32_t color,
+                      const lv_font_t* font, bool center=true) {
         auto* l=lv_label_create(parent);
-        lv_obj_set_pos(l,x,y);
-        lv_obj_set_width(l,w);
+        lv_obj_set_pos(l,center ? 0 : 34,y);
+        lv_obj_set_size(l,w,44);
         lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(l,center ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT,0);
+        lv_obj_set_style_text_font(l,font,0);
         lv_obj_set_style_text_color(l,lv_color_hex(color),0);
         lv_label_set_text(l,text);
     }
-    void Button(int id,int x,int y,int w,int h,const char* title,const char* detail,uint32_t accent) {
+    static bool Icon(lv_obj_t* button,const catalog::Entry& item) {
+        app_icon_t icon{};
+        if (!app_assets_find(item.assets,item.assets_size,"icon",&icon) || icon.width>80 || icon.height>80) return false;
+        const unsigned bytes=icon.width*icon.height*4;
+        auto* image=static_cast<lv_image_dsc_t*>(heap_caps_calloc(1,sizeof(lv_image_dsc_t)+bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        if (!image) return false;
+        auto* pixels=reinterpret_cast<uint8_t*>(image+1);
+        if (!app_icon_runs(&icon,pixels)) { free(image);return false; }
+        image->header.magic=LV_IMAGE_HEADER_MAGIC;
+        image->header.cf=LV_COLOR_FORMAT_ARGB8888;
+        image->header.w=icon.width;image->header.h=icon.height;image->header.stride=icon.width*4;
+        image->data=pixels;image->data_size=bytes;
+        auto* obj=lv_image_create(button);
+        lv_image_set_src(obj,image);
+        lv_obj_align(obj,LV_ALIGN_TOP_MID,0,(84-int(icon.height))/2);
+        lv_obj_add_event_cb(obj,[](lv_event_t* e){
+            auto* src=static_cast<lv_image_dsc_t*>(lv_event_get_user_data(e));
+            lv_image_cache_drop(src);lv_image_header_cache_drop(src);free(src);
+        },LV_EVENT_DELETE,image);
+        return true;
+    }
+    void Button(int id,int x,int y,int w,int h,const char* title,const catalog::Entry* item=nullptr) {
+        const auto& c=Theme::Get().colors();
         auto* b=lv_button_create(page_);
-        Style(b,x,y,w,h,focused_==id ? 0x223E50 : 0x182A3F);
-        lv_obj_set_style_radius(b,20,0);
-        lv_obj_set_style_bg_color(b,lv_color_hex(0x2C4A60),LV_STATE_PRESSED);
+        StyleButton(b);
+        lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);
+        lv_obj_set_style_pad_all(b,0,0);
+        lv_obj_set_style_bg_color(b,lv_color_hex(item?c.surface:c.raised),0);
+        lv_obj_set_style_border_width(b,id==focused_?2:0,0);
+        lv_obj_set_style_border_color(b,lv_color_hex(c.accent),0);
+        AttachButtonHaptic(b);
         lv_obj_set_user_data(b,reinterpret_cast<void*>(static_cast<intptr_t>(id)));
         lv_obj_add_event_cb(b,[](lv_event_t* event) {
             auto* self=static_cast<AppDrawer*>(lv_event_get_user_data(event));
             auto* btn=lv_event_get_target_obj(event);
             self->selection_=static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
         },LV_EVENT_CLICKED,this);
-        Label(b,19,detail ? 23 : 19,w-38,title,0xF2F6FF);
-        if (detail) Label(b,19,76,w-38,detail,accent);
+        if (item && !Icon(b,*item)) Label(b,23,w,FONT_AWESOME_STAR,c.accent,fonts::IconLarge());
+        Label(b,item?82:22,w,title,c.text,id==9?fonts::IconLarge():fonts::Medium());
     }
 public:
     bool Visible() const { return page_!=nullptr; }
@@ -54,21 +79,22 @@ public:
         active_=true;
         revision_=catalog::Revision();
         page_=lv_obj_create(parent);
-        Style(page_,0,0,720,720,0x0D1827);
-        Label(page_,32,72,600,failed ? "应用启动失败，请更新" : "应用   /   METALIO",failed ? 0xFFC578 : 0x71E2C3);
+        StyleRoot(page_);
+        const auto& c=Theme::Get().colors();
+        Label(page_,80,652,failed ? "应用启动失败，请更新" : "应用",failed ? c.warning:c.text,fonts::MediumBold(),false);
         auto* item=static_cast<catalog::Entry*>(heap_caps_malloc(sizeof(catalog::Entry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         int n=0;
         if (item) {
             for (int i=0;i<catalog::kSlots;++i) {
                 if (!catalog::Copy(i,*item)) continue;
-                Button(i,30+(n%3)*224,136+(n/3)*148,212,135,item->name,item->version,0x8EBDED);
+                Button(i,34+(n%3)*222,142+(n/3)*148,208,134,item->name,item);
                 ++n;
             }
             free(item);
         }
-        if (!n) Label(page_,32,200,655,"还没有安装应用",0xB2C3D6);
-        Button(8,30,590,320,80,"开发预览",nullptr,0);
-        Button(9,365,590,325,80,"返回主页",nullptr,0);
+        if (!n) Label(page_,235,720,"还没有安装应用",c.muted,fonts::Medium());
+        Button(9,34,612,84,84,FONT_AWESOME_ARROW_LEFT);
+        Button(8,132,612,554,84,"开发预览");
     }
     void Focus(int slot) { focused_=slot; }
 };

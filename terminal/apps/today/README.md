@@ -9,12 +9,16 @@
 - `steps` 取有明确日期且不晚于基准日的最近步数，`weight` 为千克，`sleep` 为实际睡眠分钟换算的小时和分钟。每项右侧显示记录日，同日显示绿色“今天”，其他日期显示琥珀色。睡眠结束时间若只有时分，显示“日期未知”。缺少日期的步数和体重省略。只有来源明确返回有效零值才显示零。
 - 缺项显示 `--`。离线或请求失败清空旧值，保留重试和退出。终端没有独立日期 API，跨午夜要等缓存和请求更新。模拟数据由宿主标记。
 
+## 应用专属天气图标
+
+`assets/` 包含 7 张原创 96×96 PNG。用 Pillow 执行 `python3 draw_weather.py` 可重绘，日常安装直接打包现有 PNG，不要求运行生成器。解析采集器已有的天气文字，雷、雪、雨优先于云量和晴天；温度与天气仍按来源原文展示。未知描述、仅温度或缺报不显示图标。没有添加位置、实时温度或逐时天气等不存在的数据。
+
 ## 验证
 
-在本目录执行 `python3 -B -m unittest -v`、`luac -p main.lua`。若安装了 jsonschema，可再执行以下命令。
+在本目录执行 `python3 -B -m unittest -v`、`luac -p main.lua` 和 `lua test_panel.lua`。若安装了 jsonschema，可再执行以下命令。
 
 ```sh
 python3 -B -c 'import json,jsonschema; jsonschema.validate(json.load(open("fixture.json")),json.load(open("schema.json")),format_checker=jsonschema.FormatChecker())'
 ```
 
-用 720×720 宿主给 `data.today` 异步返回合成样本并附加 `simulated=true`。应看到模拟提示、劳动节休息日、前日步数、日期未知的睡眠和当日体重。点刷新 (205,628) 后回送 `nil, "offline"`，应清空读数并出现重试。再次点击同一位置，回送仅含日期、星期与模拟标记的对象，确认旧值未恢复。点退出 (560,630) 应结束会话。未注册此能力的宿主会显示暂不可用。
+用 720×720 宿主给 `data.today` 异步返回合成样本并附加 `simulated=true`。应看到模拟提示、劳动节休息日、前日步数、日期未知的睡眠和当日体重。点刷新 (409,654) 后回送 `nil, "offline"`，应清空读数并出现重试。再次点击同一位置，回送仅含日期、星期与模拟标记的对象，确认旧值未恢复。点左下返回 (76,654) 应结束会话。未注册此能力的宿主会显示暂不可用。

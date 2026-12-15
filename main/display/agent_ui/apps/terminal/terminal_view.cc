@@ -1,4 +1,8 @@
 #include "terminal_view.h"
+#include "agent_ui/components/haptic_feedback.h"
+#include "agent_ui/core/status_bar.h"
+#include "agent_ui/core/theme.h"
+#include "agent_ui/apps/codex/codex_status_ring.h"
 #include "agent_ui/components/system_keyboard.h"
 #ifdef METALIO_DEV_SERVER
 #include "drawer.h"
@@ -59,11 +63,27 @@ struct Operation {
 Operation pending;
 #ifdef METALIO_DEV_SERVER
 AppDrawer drawer;
+// Keep the immutable package snapshot alive even when an update replaces its slot.
+catalog::Entry* package = nullptr;
 bool show_drawer = false;
 #endif
 
 const char* DemoReply(unsigned sequence) {
     return (sequence & 1) ? "NAS CPU  54%" : "NAS CPU  37%";
+}
+
+lv_obj_t* ring = nullptr;
+int requested_ring = 0;
+void RenderRing(int mode) {
+    if (!mode && !ring) return;
+    if (!ring) {
+        if (!owner || !lv_obj_get_child_count(owner)) return;
+        ring=codex_status_ring::Create(lv_obj_get_child(owner,0));
+        lv_obj_add_event_cb(ring, [](lv_event_t*) {ring=nullptr;}, LV_EVENT_DELETE,nullptr);
+    }
+    const auto& c=Theme::Get().colors();
+    const uint32_t color=mode==4 ? c.danger : mode==3 ? c.warning : mode==2 ? 0x2FAE7A : c.accent;
+    codex_status_ring::Update(ring, mode!=0, mode!=0 && mode!=4, color);
 }
 
 bool Start(const Script& script, bool inbox=false) {
@@ -80,7 +100,33 @@ bool Start(const Script& script, bool inbox=false) {
     };
     terminal::RegisterSnapshots(host);
     host.inbox=inbox;
+    const auto& c=Theme::Get().colors();
+    static uint32_t palette[10];
+    const uint32_t colors[]={c.background,c.surface,c.raised,c.text,c.muted,c.accent,c.accent_ink,c.warning,c.danger,
+        Theme::Get().appearance_mode()==AppearanceMode::Dark ? 0x5BDBA0u : 0x13764Fu};
+    memcpy(palette,colors,sizeof(palette));
+    host.palette=palette;
+    host.icon_font=fonts::IconLarge();
+    host.font=[](int index) {
+        switch (index) {
+            case 0: return fonts::Small();
+            case 2: return fonts::MediumBold();
+            case 3: return fonts::LargeBold();
+            default: return fonts::Medium();
+        }
+    };
+    host.keyboard_visible=[] {return Keyboard::Get().visible();};
+    host.button=[](lv_obj_t* obj) {
+        AttachButtonHaptic(obj);
+        lv_obj_set_style_bg_opa(obj,LV_OPA_70,LV_STATE_PRESSED);
+        lv_obj_set_style_shadow_width(obj,0,0);
+    };
+    host.ring=[](int mode) {
+        requested_ring=mode;
+        RenderRing(StandbyView::IsActive()?0:mode);
+    };
 #ifdef METALIO_DEV_SERVER
+    if (package) { host.assets=package->assets; host.assets_size=package->assets_size; }
     if (inbox) host.voice=[](const char* action,const char* value,const char** text) {
         if (!owner || Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) action="cancel";
         return terminal::SpeechControl(action,value,text);
@@ -212,7 +258,7 @@ void Poll(lv_timer_t*) {
     }
 }
 
-void Snapshot() {
+void Snapshot(bool include_bar) {
     if (!Visible()) return Finish(false, "open terminal first");
     lv_obj_update_layout(owner);
     constexpr size_t bytes = 720 * 720 * 2;
@@ -227,6 +273,19 @@ void Snapshot() {
         return Finish(false, "snapshot failed");
     }
 #ifdef METALIO_DEV_SERVER
+    if (include_bar) {
+        auto* bar=StatusBar::Get().DebugRoot();
+        if (bar && !lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_update_layout(bar);
+            auto* top=lv_snapshot_take(bar,format);
+            if (!top || top->header.w!=720 || top->header.h!=metrics::kStatusBarHeight || top->header.stride!=1440) {
+                if (top) lv_draw_buf_destroy(top);
+                free(pixels);return Finish(false,"status snapshot failed");
+            }
+            memcpy(pixels,top->data,1440*metrics::kStatusBarHeight);
+            lv_draw_buf_destroy(top);
+        }
+    }
     if (auto* overlay=Keyboard::Get().OverlayFor(owner)) {
         lv_obj_update_layout(overlay);
         auto* kb=lv_snapshot_take(overlay,format);
@@ -271,9 +330,16 @@ void Release() {
     monitor = nullptr;
     owner = nullptr;
     terminal_bindings_stop();
+#ifdef METALIO_DEV_SERVER
+    free(package);package=nullptr;
+#endif
 }
 
 void CheckExit(lv_timer_t*) {
+    if (requested_ring && owner && ring) {
+        bool paused=StandbyView::IsActive() || lv_screen_active()!=owner;
+        if (paused!=lv_obj_has_flag(ring,LV_OBJ_FLAG_HIDDEN)) RenderRing(paused?0:requested_ring);
+    }
 #ifdef METALIO_DEV_SERVER
     if (drawer.Active()) {
         if (Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) {
@@ -287,6 +353,7 @@ void CheckExit(lv_timer_t*) {
         if (!drawer.Visible()) {
             bool failed=*terminal_bindings_error();
             terminal_bindings_stop();
+            free(package);package=nullptr;
             drawer.Show(owner,failed);
             return;
         }
@@ -304,11 +371,13 @@ void CheckExit(lv_timer_t*) {
             auto* entry=static_cast<catalog::Entry*>(heap_caps_malloc(sizeof(catalog::Entry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
             if (entry && catalog::Copy(id,*entry)) {
                 Script selected{entry->script,strlen(entry->script)};
+                package=entry;
                 ok=Start(selected,!strcmp(entry->id,"io.metalio.inbox"));
+                entry=nullptr;
             }
             free(entry);
         }
-        if (!ok) { terminal_bindings_stop(); drawer.Show(owner,true); }
+        if (!ok) { terminal_bindings_stop(); free(package);package=nullptr; drawer.Show(owner,true); }
         return;
     }
 #endif
@@ -361,7 +430,7 @@ void RunTerminalCommand(const char* op, const char* body, size_t len, int x, int
         return Finish(true, Status());
     }
     if (StandbyView::IsActive()) return Finish(false,"unlock first");
-    if (!strcmp(op, "snapshot")) return Snapshot();
+    if (!strcmp(op, "snapshot")) return Snapshot(x==1);
     auto& nav = Navigation::Get();
     const bool closing = !strcmp(op, "close");
     const bool clicking = !strcmp(op, "click");
@@ -406,8 +475,8 @@ lv_obj_t* CreateTerminalView() {
     lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_pad_all(root, 0, 0);
     lv_obj_set_style_text_font(root, fonts::Medium(), 0);
-    lv_obj_set_style_bg_color(root, lv_color_hex(0x101827), 0);
-    lv_obj_set_style_text_color(root, lv_color_hex(0xF3F7FF), 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(Theme::Get().colors().background), 0);
+    lv_obj_set_style_text_color(root, lv_color_hex(Theme::Get().colors().text), 0);
     if (!lv_obj_add_event_cb(root, OnDelete, LV_EVENT_DELETE, nullptr)) {
         Release();
         lv_obj_delete(root);

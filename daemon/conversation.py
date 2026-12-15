@@ -96,7 +96,9 @@ def blocks(c,ref):
         if kind not in labels: continue
         if kind=='notice': body='模型使用默认能力配置'
         if kind!='agent' or last!='agent':
-            body=('\n' if last and not chunk.endswith('\n') else '')+labels[kind]+'  /  '+body
+            if chunk: result.append((last,chunk.removesuffix('\n')))
+            chunk='';used=breaks=0
+            body=labels[kind]+'  /  '+body
         last=kind
         for ch in body:
             if ch=='\r': continue
@@ -105,12 +107,12 @@ def blocks(c,ref):
             if used+cost>480 or breaks>=8:
                 cut=max(chunk.rfind(delim) for delim in ('\n',' ','。','，','！','？'))+1
                 if cut<len(chunk)*0.65: cut=len(chunk)
-                result.append(chunk[:cut].removesuffix('\n'))
+                result.append((kind,chunk[:cut].removesuffix('\n')))
                 chunk=chunk[cut:];breaks=chunk.count('\n')
                 used=len(json.dumps(chunk,ensure_ascii=False).encode())-2
             chunk+=ch;used+=cost;breaks+=int(ch=='\n')
-    if chunk: result.append(chunk.removesuffix('\n'))
-    return result or ['开始一段新对话']
+    if chunk: result.append((last,chunk.removesuffix('\n')))
+    return result or [('empty','开始一段新对话')]
 
 
 def window(c,ref,start):
@@ -125,14 +127,15 @@ def window(c,ref,start):
         if len(c.windows)>=4: c.windows.pop(next(iter(c.windows)))
         if len(history)<=512: c.windows[ref]=(seq,history)
     first=max(0,len(history)-4) if start<0 else min(start,len(history)-1)
-    result=dict(ref=ref,first=first,total=len(history),blocks=[],state=row['state'],op=secrets.token_hex(8))
+    result=dict(ref=ref,first=first,total=len(history),blocks=[],roles=[],state=row['state'],op=secrets.token_hex(8))
     if ref in c.permissions:
         req=c.permissions[ref]
         result.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64)
-    for block in history[first:first+4]:
+    for role,block in history[first:first+4]:
+        result['roles'].append(role)
         result['blocks'].append(block)
         if len(json.dumps(result,ensure_ascii=False).encode())>3050:
-            result['blocks'].pop();break
+            result['blocks'].pop();result['roles'].pop();break
     return result
 
 

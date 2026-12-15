@@ -1,45 +1,84 @@
 local lv,t=require('lvgl'),require('terminal')
 lv.init()
-local screen=lv.create_screen()
-local ink,card,white,muted,mint,amber=0x101922,0x1B2B39,0xEFF6FA,0xADBFD0,0x6BE9C0,0xFFBF71
-screen:set_style({bg_color=ink,bg_opa=255})
-local function label(x,y,w,text,color)
-    local el=lv.label(screen,{x=x,y=y,w=w,h=42,text=text})
-    el:set_style({text_color=color})
+local screen,c=lv.create_screen(),t.theme()
+screen:set_style({bg_color=c.bg,bg_opa=255})
+local function label(x,y,w,text,color,font)
+    local el=lv.label(screen,{x=x,y=y,w=w,h=41,text=text})
+    el:set_style({text_color=color,font=font or 'body'})
     return el
 end
-label(32,69,250,'Magpie  /  AI',mint)
-local stamp=label(304,69,388,'等待更新',muted)
-local heading=label(32,118,658,'正在读取近 24 小时用量',white)
-local rows={}
-for i=1,4 do
-    local y=169+(i-1)*90
-    local bg=lv.label(screen,{x=30,y=y,w=660,h=82,text=''})
-    bg:set_style({bg_color=card,bg_opa=255,radius=14})
-    rows[i]={label(48,y+3,365,'',white),label(420,y+3,260,'',mint),label(48,y+41,620,'',muted)}
+local function panel(x,y,w,h,color,radius)
+    local el=lv.label(screen,{x=x,y=y,w=w,h=h,text=''})
+    el:set_style({bg_color=color,bg_opa=255,radius=radius})
+    return el
 end
-local note=label(34,536,654,'',muted)
+label(34,74,250,'AI 用量',c.text,'title')
+local stamp=label(466,80,220,'等待更新',c.muted,'small')
+local heading=label(34,122,652,'读取中',c.muted,'small')
+local rows,bars={},{}
+for i=1,4 do
+    rows[i]={bg=panel(760,0,652,86,c.card,15),title=label(760,0,343,'',c.text),
+             value=label(760,0,284,'',c.text,'body'),note=label(760,0,618,'',c.muted,'small')}
+end
+for i=1,2 do
+    bars[i]=lv.bar(screen,{x=760,y=0,w=612,h=18,value=0})
+end
+local note=label(34,545,652,'',c.muted,'small')
 local pages={'总览','模型','趋势','额度'}
 local buttons={}
 local page,data,err=1,nil,nil
-local function row(i,a,b,c,warn)
+local function row(i,a,b,sub,warn)
     local r=rows[i]
-    r[1]:set_text(a or '')
-    r[2]:set_text(b or '')
-    r[2]:set_style({text_color=warn and amber or mint})
-    r[3]:set_text(c or '')
+    local y=161+(i-1)*93
+    r.bg:set_size(652,86)
+    r.bg:set_pos(34,y)
+    r.title:set_pos(54,y+8)
+    r.value:set_pos(398,y+8)
+    r.value:set_size(275,41)
+    r.note:set_pos(54,y+50)
+    r.title:set_text(a)
+    r.value:set_text(b)
+    r.value:set_style({text_color=warn and c.warning or c.text,font='body'})
+    r.note:set_text(sub)
+end
+local function quota(i,title,peak,seen)
+    local r=rows[i]
+    local y=162+(i-1)*188
+    r.bg:set_size(652,172)
+    r.bg:set_pos(34,y)
+    r.title:set_pos(54,y+22)
+    r.title:set_text(title..'窗口')
+    r.value:set_pos(493,y+3)
+    r.value:set_size(185,72)
+    r.value:set_text(peak and (peak..'%') or '--')
+    local color=c.muted
+    if peak then color=peak>=100 and c.danger or peak>=90 and c.warning or c.green end
+    r.value:set_style({text_color=color,font=peak and 'large' or 'body'})
+    r.note:set_pos(54,y+117)
+    if peak and seen then
+        bars[i]:set_style({bg_color=c.raised,text_color=color,radius=9})
+        bars[i]:set_value(peak)
+        bars[i]:set_pos(54,y+83)
+        r.note:set_text('剩余 '..(100-peak)..'%    '..seen..' 个窗口取最高值')
+    else
+        r.note:set_text('未收到有效额度，暂不显示进度')
+    end
 end
 local function money(p)
     return p.usd and ('$'..p.usd) or '--'
 end
 local function detail(p)
-    return (p.calls or '--')..' 次  '..(p.tokens or '--')..' tokens  '..((p.missing or 0)>0 and '有缺价' or '')
+    return (p.calls or '--')..' 次  '..(p.tokens or '--')..' tokens'..((p.missing or 0)>0 and '  有缺价' or '')
 end
 local function render()
-    for i=1,4 do
-        row(i)
-        buttons[i]:set_style({bg_color=i==page and mint or card,text_color=i==page and ink or white})
+    for i,r in ipairs(rows) do
+        r.bg:set_pos(760,0)
+        r.title:set_pos(760,0)
+        r.value:set_pos(760,0)
+        r.note:set_pos(760,0)
+        buttons[i]:set_style({bg_color=i==page and c.accent or c.raised,text_color=i==page and c.ink or c.text})
     end
+    for _,bar in ipairs(bars) do bar:set_pos(760,0) end
     note:set_text('')
     local d=data
     if not d then
@@ -52,32 +91,27 @@ local function render()
     stamp:set_text((d.simulated and '模拟  ' or '采集  ')..(d.at or '--'))
     local p=d.total or {}
     if page==1 then
-        heading:set_text('近 24 小时  /  滚动统计')
+        heading:set_text('最近 24 小时')
         row(1,'已知费用  USD',money(p),'缺价 '..(p.missing or '--')..' 行，未计入费用',(p.missing or 0)>0)
         row(2,'总 tokens',p.tokens or '--','输入、输出、缓存读写合计')
         row(3,'最终请求',(p.calls or '--')..' 次','其中失败 '..(d.failed or '--')..' 次',(d.failed or 0)>0)
         row(4,'转交尝试',(d.forwarded or '--')..' 次','费用与用量计入，不重复计请求')
-        note:set_text(p.calls==0 and d.forwarded==0 and '窗口内无记录' or '费用按记录估算，时间为采集端本地时间')
+        note:set_text(p.calls==0 and d.forwarded==0 and '窗口内无记录' or '按记录估算，时间为采集端本地时间')
     elseif page==2 or page==3 then
         local models=page==2
-        heading:set_text(models and '近 24 小时  /  已知费用前四组' or '近 24 小时  /  每段 6 小时')
+        heading:set_text(models and '近 24 小时已知费用前四组' or '近 24 小时，每段 6 小时')
         local names={'24 至 18 小时前','18 至 12 小时前','12 至 6 小时前','最近 6 小时'}
         local list=models and d.models or d.trend
         for i=1,4 do
             local part=list and list[i]
             if part then row(i,models and (part.name or '--') or names[i],money(part),detail(part),(part.missing or 0)>0) end
         end
-        note:set_text((not list or not list[1]) and '暂无记录' or '美元仅含已知费用，橙色表示缺价')
+        note:set_text((not list or not list[1]) and '暂无记录' or '美元仅含已知费用，缺价另行标注')
     else
-        heading:set_text('订阅额度  /  最近上报的已用比例')
-        local function quota(i,title,peak,seen)
-            row(i,title,peak and (peak..'%') or '--',seen and ('已识别 '..seen..' 个窗口，显示最高值') or '未读到可识别窗口',peak and peak>=90)
-        end
+        heading:set_text('订阅额度 · 最近上报的已用比例')
         quota(1,'5 小时',d.peak_5h,d.seen_5h)
         quota(2,'7 天',d.peak_7d,d.seen_7d)
-        row(3,'窗口独立统计','','两个最高值可能来自不同账号')
-        row(4,'上报时间未知','','额度可能滞后，以服务商为准')
-        note:set_text('仅统计明确标注 5h 或 7d 的百分比')
+        note:set_text('窗口可能来自不同账号，上报可能滞后')
     end
 end
 local function refresh()
@@ -88,12 +122,15 @@ local function refresh()
     end)
     if not ok and reason~='busy' then data=nil err=reason or 'unavailable' render() end
 end
-for i=1,5 do
-    local b=lv.button(screen,{x=30+(i-1)*134,y=588,w=124,h=84,text=pages[i] or '退出'})
-    b:set_style({bg_color=card,bg_opa=255,radius=16,text_color=white})
+panel(34,588,652,2,c.raised,0)
+local back=lv.button(screen,{x=34,y=612,w=84,h=84,text='@back'})
+back:set_style({bg_color=c.raised,text_color=c.text,bg_opa=255,radius=14})
+back:on('clicked',t.exit)
+for i,name in ipairs(pages) do
+    local b=lv.button(screen,{x=132+(i-1)*142,y=612,w=128,h=84,text=name})
+    b:set_style({bg_color=c.raised,bg_opa=255,radius=14,text_color=c.text})
     buttons[i]=b
     b:on('clicked',function()
-        if i==5 then t.exit() return end
         page=i
         render()
         if not data then refresh() end

@@ -19,6 +19,8 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 PORT = 18793
+CLOCK = 9  # Optional short LAN operation. No changes to v1 heartbeat, RPC or voice.
+TAIPEI_MINUTES = 8 * 60  # Device wall time, independent of NAS process timezone.
 OK, UNAVAILABLE, DENIED, EMPTY, BUSY = range(5)
 STATUS = ('ok', 'unavailable', 'denied', 'empty', 'busy')
 FIELDS = ('cpu', 'memory', 'vol1', 'vol2', 'hours', 'running', 'total', 'unhealthy', 'failed', 'jobs')
@@ -118,7 +120,7 @@ class Service:
     def device(self, request):
         version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
         payload = request[9:9+size]
-        if (version != 1 or op > 6 or (level > 100 and level != 255) or charging > 1 or
+        if (version != 1 or (op > 6 and op != CLOCK) or (level > 100 and level != 255) or charging > 1 or
                 size > 128 or any(request[9+size:]) or (op not in (3,5,6) and size)):
             return DENIED, b''
         if op == 5 and payload not in self.sources:
@@ -150,6 +152,12 @@ class Service:
             return self.metrics()
         if op == 2:
             return OK, struct.pack('!I', int(time.clock_gettime(time.CLOCK_BOOTTIME)) & 0xffffffff)
+        if op == CLOCK:
+            # UTC epoch milliseconds, then signed minutes east of UTC. Refuse an unset NAS clock.
+            ms = time.time_ns() // 1_000_000
+            if not 1_735_689_600_000 <= ms < 4_102_444_800_000:  # 2025..2099 UTC
+                return UNAVAILABLE, b''
+            return OK, struct.pack('!Qh', ms, TAIPEI_MINUTES)
         return OK, b''
 
     def tcp(self, conn):

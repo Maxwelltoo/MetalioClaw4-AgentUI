@@ -24,6 +24,7 @@ extern "C" size_t metalio_rx_report(char*,size_t,bool);
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <ctime>
 
 namespace agent_ui {
 namespace {
@@ -129,8 +130,20 @@ void Serve(int fd) {
     if (size<21 || size>catalog::kLimit+21 || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
     if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver"};
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver","clock"};
     if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
+    if (plain[0]==13) {
+        if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
+        const time_t now=time(nullptr);
+        tm local{};
+        char stamp[32]="unsynced",buf[128];
+        if (localtime_r(&now,&local) && local.tm_year>=125)
+            strftime(stamp,sizeof(stamp),"%Y-%m-%dT%H:%M:%S",&local);
+        int len=snprintf(buf,sizeof(buf),"1 0 %u 0 0 0 0 %lld %s %lld",(unsigned)boot_id,
+                         (long long)now,stamp,(long long)(esp_timer_get_time()/1000000));
+        if (len>0 && len<int(sizeof(buf))) s.Send(fd,buf,len);
+        return;
+    }
     if (plain[0]==12) {
         if (n!=5 || plain[1] || plain[2]>2 || plain[3] || plain[4]) return;
         const unsigned mode=plain[2];

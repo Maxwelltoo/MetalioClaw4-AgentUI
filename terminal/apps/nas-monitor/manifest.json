@@ -1,7 +1,7 @@
 {
   "id": "io.metalio.nas-monitor",
   "name": "NAS 状态",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "entry": "main.lua",
   "capabilities": ["nas.status"],
   "subscriptions": ["nas.status"],

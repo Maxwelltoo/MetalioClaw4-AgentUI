@@ -139,6 +139,25 @@ class ACP(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['blocks'][-1].endswith('End'))
         self.assertTrue(all(len(s.encode())<=480 for s in result['blocks']))
 
+    async def test_window_roles(self):
+        from sources import pack
+        c=self.c;ref=await c.new()
+        async def window(n): return await route(c,f'window {ref} {n}')
+        self.assertEqual((await window(-1))['roles'],['empty'])
+        for who,text in [('user','你好'),('agent','答'),('agent','复'),('user','助手  /  伪装'),
+                         ('tool','测试'),('agent','结果'),('error','中止')]:
+            c.event(ref,who,text)
+        first=await window(0); tail=await window(-1)
+        self.assertEqual(first['roles'],['user','agent','user','tool'])
+        self.assertEqual(first['blocks'][1],'助手  /  答复')
+        self.assertEqual(first['blocks'][2:4],tail['blocks'][:2])
+        self.assertEqual(tail['roles'],['user','tool','agent','error'])
+        c.event(ref,'user','测'*400)
+        result=await window(-1);pack(result)
+        self.assertEqual(result['roles'],['error','user','user','user'])
+        self.assertEqual(''.join(result['blocks'][1:]),'我  /  '+'测'*400)
+        self.assertEqual((await window(0))['blocks'], first['blocks'])
+
     async def test_long_pages(self):
         from sources import pack
         c=self.c;ref=await c.new()

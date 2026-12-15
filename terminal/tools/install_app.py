@@ -5,6 +5,7 @@ import re
 import struct
 from pathlib import Path
 from client import Client
+from pack_assets import body
 
 APPS = Path(__file__).resolve().parents[1]/'apps'
 
@@ -14,9 +15,7 @@ def package(folder):
     data = (folder/'main.lua').read_bytes()
     if manifest['entry'] != 'main.lua' or not re.fullmatch(r'io\.metalio\.[a-z][a-z0-9-]{0,30}', manifest['id']):
         raise ValueError('invalid app identity')
-    if not 0 < len(data) <= 12288 or b'\0' in data:
-        raise ValueError('invalid app body')
-    data.decode('utf-8')
+    data = body(folder,data)
     values = [manifest[k].encode('utf-8') for k in ('id','name','version')]
     if any(not 0 < len(v) < n or b'\0' in v for v,n in zip(values,(48,40,16))):
         raise ValueError('invalid metadata length')

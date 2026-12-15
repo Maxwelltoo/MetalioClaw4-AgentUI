@@ -31,6 +31,10 @@ public:
     void SetBatteryUpdateCallback(BatteryUpdateCallback callback);
     void Refresh(bool force = false);
     void RefreshAsync();
+#ifdef METALIO_DEV_SERVER
+    // UI owner only; other top-layer overlays never enter an application snapshot.
+    lv_obj_t* DebugRoot() const { return root_; }
+#endif
     // Thread-safe invalidation; the next Refresh reads Settings on the GUI
     // owner thread and refreshes the cached network mode.
     void InvalidateNetworkModeCache() {

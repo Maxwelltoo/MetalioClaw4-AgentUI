@@ -22,6 +22,14 @@ typedef struct {
     bool inbox; // Only the trusted Inbox package may submit decisions.
     void (*keyboard)(lv_obj_t *textarea, bool show); // Local UI thread only
     const char *(*voice)(const char *action, const char *value, const char **text);
+    const uint8_t *assets; // Borrowed until widgets_detach, owned by the selected package
+    size_t assets_size;
+    const uint32_t *palette; // bg, card, raised, text, muted, accent, ink, warning, danger, green
+    void (*ring)(int mode);
+    void (*button)(lv_obj_t *obj);
+    bool (*keyboard_visible)(void);
+    const lv_font_t *icon_font;
+    const lv_font_t *(*font)(int index);
 } terminal_host_t;
 
 /* Single instance. Call all functions on the host LVGL thread, outside Lua
