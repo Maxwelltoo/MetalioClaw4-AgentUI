@@ -1,0 +1,11 @@
+# Offline sizing only. Do not flash over an existing filesystem.
+# Name,Type,SubType,Offset,Size,Flags
+nvsfactory,data,nvs,0xa000,200K,
+nvs,data,nvs,,840K,
+phy_init,data,phy,,4K,
+model,data,spiffs,,956K,
+ota_0,app,ota_0,0x200000,12M,
+ota_1,app,ota_1,0xe00000,12M,
+resources,data,spiffs,0x1a00000,5M,
+factory_test,data,spiffs,0x1f00000,600K,
+otadata,data,ota,0x1f96000,8K,
