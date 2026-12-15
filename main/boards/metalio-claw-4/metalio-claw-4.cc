@@ -99,6 +99,9 @@ static esp_ldo_channel_handle_t s_mipi_dsi_phy_ldo_channel = nullptr;
 #ifdef METALIO_DEV_SERVER
 #include <atomic>
 #include "rx_trace.h"
+#include "nu_monitor.h"
+static NuMonitor nu_monitor;
+extern "C" size_t metalio_nu_report(char* out,size_t size) { return nu_monitor.report(out,size); }
 static RxTrace rx_trace;
 extern "C" size_t metalio_rx_report(char* out,size_t size,bool arm) {
     return rx_trace.report(out,size,esp_timer_get_time()/1000,arm);
@@ -865,6 +868,15 @@ private:
         }
 
 #ifdef METALIO_DEV_SERVER
+        auto inspect=[board](esp_err_t rc,bool fast) {
+            if (rc!=ESP_OK) { nu_monitor.lost();return false; }
+            if (!board->init0x60) {
+                board->wxcho=new Wxcho(board->i2c_bus_,0x60);
+                board->init0x60=true;
+            }
+            return nu_monitor.poll(unsigned(esp_timer_get_time()/1000),
+                [board](int addr){ return board->wxcho->readConfigByte(addr); },fast);
+        };
         auto capture=[](esp_err_t rc) {
             auto& io=IOExpander::getInstance();
             bool u=false,q=false;
@@ -883,13 +895,21 @@ private:
                 const bool fast=rx_trace.fast(now);
                 const int wait=fast && due-now>50 ? 50 : int(due-now);
                 vTaskDelay(pdMS_TO_TICKS(wait)+1);
-                if (fast && esp_timer_get_time()/1000<due)
-                    capture(i2c_master_probe(board->i2c_bus_,0x60,20));
+                if (fast && esp_timer_get_time()/1000<due) {
+                    const auto rc=i2c_master_probe(board->i2c_bus_,0x60,20);
+                    inspect(rc,true);
+                    capture(rc);
+                }
             }
 #else
             vTaskDelay(pdMS_TO_TICKS(board->c_is_found_0x60 ? 1000 : 2000));
 #endif
             board->err = i2c_master_probe(board->i2c_bus_, 0x60, 100);
+#ifdef METALIO_DEV_SERVER
+            const bool identified=inspect(board->err,false);
+#else
+            constexpr bool identified=true;
+#endif
             if (board->err == ESP_OK) {
                 board->c_is_found_0x60 = true;
                 if (!board->init0x60) {
@@ -897,7 +917,7 @@ private:
                     board->wxcho = new Wxcho(board->i2c_bus_, 0x60);
                 }
 
-                if (!board->charge_limit_configured_) {
+                if (identified && !board->charge_limit_configured_) {
                     board->charge_limit_configured_ = board->wxcho->write0x1e();
                 }
             } else {

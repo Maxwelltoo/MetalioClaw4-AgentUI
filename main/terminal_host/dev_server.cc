@@ -6,6 +6,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 extern "C" int metalio_wireless_status();
+extern "C" size_t metalio_nu_report(char*,size_t);
 extern "C" size_t metalio_rx_report(char*,size_t,bool);
 #include "terminal_host/view_api.h"
 #include "pairing.h"
@@ -131,11 +132,12 @@ void Serve(int fd) {
     constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver"};
     if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
     if (plain[0]==12) {
-        if (n!=5 || plain[1] || plain[2]>1 || plain[3] || plain[4]) return;
-        const bool arm=plain[2]!=0;
+        if (n!=5 || plain[1] || plain[2]>2 || plain[3] || plain[4]) return;
+        const unsigned mode=plain[2];
         char* out=reinterpret_cast<char*>(plain);
         size_t head=snprintf(out,64,"1 0 %u 0 0 0 0 ",(unsigned)boot_id);
-        size_t bytes=metalio_rx_report(out+head,catalog::kLimit-head,arm);
+        size_t bytes=mode==2 ? metalio_nu_report(out+head,catalog::kLimit-head) :
+            metalio_rx_report(out+head,catalog::kLimit-head,mode==1);
         if (bytes) s.Send(fd,plain,head+bytes);
         return;
     }

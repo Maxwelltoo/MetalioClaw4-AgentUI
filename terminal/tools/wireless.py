@@ -49,7 +49,7 @@ def main():
     from client import Client, pair
     from power import decode
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['enroll','forget','logs','follow','status','address','receiver','capture'])
+    parser.add_argument('action', choices=['enroll','forget','logs','follow','status','address','receiver','capture','nu'])
     parser.add_argument('--ip', type=ipaddress.IPv4Address)
     args = parser.parse_args()
     if args.action == 'forget':
@@ -74,6 +74,11 @@ def main():
         save(args.ip,key)
         return
     c = Client(load())
+    if args.action == 'nu':
+        from nu1680 import decode as nu_decode
+        for i,line in enumerate(c.call('receiver',x=2)[0]['detail'].splitlines()):
+            print('last_sample' if not i else 'event',nu_decode(line))
+        return
     if args.action in ('receiver','capture'):
         lines = c.call('receiver', x=int(args.action == 'capture'))[0]['detail'].splitlines()
         fields = 'last_ms polls errors changes writes fast_ms before_1e before_15 after_1e after_15'.split()
