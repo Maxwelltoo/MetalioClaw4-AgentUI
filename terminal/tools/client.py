@@ -5,7 +5,7 @@ from serial.tools.list_ports import comports
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
-OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer')
+OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer','power')
 
 
 def pair(key=None, timeout=12):

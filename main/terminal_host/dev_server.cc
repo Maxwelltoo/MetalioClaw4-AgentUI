@@ -1,4 +1,6 @@
 #include "dev_server.h"
+#include "board.h"
+#include "cx25601n.h"
 #include "catalog.h"
 #include "nas_snapshot.h"
 #include "esp_timer.h"
@@ -96,8 +98,30 @@ void Serve(int fd) {
     if (size<21 || size>catalog::kLimit+21 || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
     if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer"};
-    if (plain[0]>=10) return;
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power"};
+    if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
+    if (plain[0]==10) {
+        if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
+        BatterySnapshot b{};
+        bool fresh=Board::GetInstance().GetBatterySnapshot(b) && b.has_data && b.fresh;
+        uint8_t reg=0;
+        bool enabled=false;
+        uint32_t input=0,charge=0,target=0;
+        int status=cx25601n_read_reg(0x1e,&reg)==ESP_OK ? reg : -1;
+        int en=cx25601n_is_charge_enabled(&enabled)==ESP_OK ? int(enabled) : -1;
+        int iin=cx25601n_get_iindpm_ma(&input)==ESP_OK ? int(input) : -1;
+        int ichg=cx25601n_get_ichg_ma(&charge)==ESP_OK ? int(charge) : -1;
+        int vreg=cx25601n_get_vreg_mv(&target)==ESP_OK ? int(target) : -1;
+        char buf[256];
+        int count=snprintf(buf,sizeof(buf),"1 0 %u 0 0 0 0 %u %u %d %d %d %d %d %d %d %d %d %d %d",
+            (unsigned)boot_id,(unsigned)b.generation,(unsigned)b.age_ms,fresh?b.level:-1,
+            fresh && b.voltage_valid?b.voltage_mv:-1,
+            fresh && b.current_valid && b.current_sample_fresh?int(b.current_ma):65536,
+            fresh?int(b.charging):-1,fresh?int(b.discharging):-1,
+            fresh && b.external_power_valid?int(b.external_power):-1,status,en,iin,ichg,vreg);
+        if (count>0 && count<int(sizeof(buf))) s.Send(fd,buf,count);
+        return;
+    }
     strcpy(op,names[plain[0]]); x=plain[1]*256+plain[2]; y=plain[3]*256+plain[4]; length=n-5;
     if (plain[0]==8) {
         if (x || y) return;
