@@ -5,10 +5,10 @@ from serial.tools.list_ports import comports
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
-OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer','power')
+OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer','power','logs')
 
 
-def pair(key=None, timeout=12):
+def pair(key=None, timeout=12, *, persist=False, control=None):
     ports = [p.device for p in comports() if (p.vid,p.pid)==(0x303a,0x1001)]
     if len(ports)!=1: raise RuntimeError('connect exactly one P4')
     with serial.Serial(None,115200,timeout=.25,write_timeout=2) as s:
@@ -20,7 +20,7 @@ def pair(key=None, timeout=12):
         send_at=0
         while time.monotonic()<deadline:
             if time.monotonic() >= send_at:
-                s.write(b'\n'+(b'M2PAIR1:'+key.hex().encode() if key else b'M2IP?')+b'\n')
+                s.write(b'\n'+((b'M2SAVE1:' if persist else b'M2PAIR1:')+key.hex().encode() if key else (control or b'M2IP?'))+b'\n')
                 send_at=time.monotonic()+2
             line=s.read_until(size=1024)
             m=re.search(rb'M2_IP=([0-9.]+)',line)
@@ -40,9 +40,16 @@ def exact(s,n):
 
 
 class Client:
-    def __init__(self):
-        key=secrets.token_bytes(32)
-        self.ip=pair(key)
+    def __init__(self, credentials=None):
+        import os
+        if credentials is None and os.name=='nt':
+            from wireless import load,store
+            if store().is_file(): credentials=load()
+        if credentials is None:
+            key=secrets.token_bytes(32)
+            self.ip=pair(key)
+        else:
+            self.ip,key=credentials
         if self.ip=='0.0.0.0': raise RuntimeError('Configure Wi-Fi on the device first')
         self.cipher=AESGCM(key)
         self.boot=None

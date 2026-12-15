@@ -9,7 +9,9 @@ FIELDS = 'generation age_ms level mv ma input_flag discharging external status e
 
 
 def decode(detail):
-    row = dict(zip(FIELDS, map(int, detail.split()), strict=True))
+    values = list(map(int, detail.split()))
+    wireless = values.pop() if len(values) == len(FIELDS)+1 else None
+    row = dict(zip(FIELDS, values, strict=True))
     for name, value in row.items():
         if value == (65536 if name == 'ma' else -1):
             row[name] = None
@@ -17,6 +19,7 @@ def decode(detail):
     if reg is not None:
         row['vbus'] = ('none','SDP','CDP','DCP','unknown','nonstandard','other','OTG')[reg & 7]
         row['phase'] = ('off/done','pre/CC','CV','topoff')[(reg >> 3) & 3]
+    row['rx60'] = {-2:'bus-error',-1:'pending',0:'absent',1:'ack',2:'configured'}.get(wireless)
     return row
 
 

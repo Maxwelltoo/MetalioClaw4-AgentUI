@@ -4,6 +4,8 @@
 #include "catalog.h"
 #include "nas_snapshot.h"
 #include "esp_timer.h"
+#include "esp_system.h"
+extern "C" int metalio_wireless_status();
 #include "terminal_host/view_api.h"
 #include "pairing.h"
 #include "ui_dispatcher.h"
@@ -90,18 +92,10 @@ struct Session {
         return Transfer(fd,wire,used+4,true);
     }
 };
-void Serve(int fd) {
-    Session s;
-    uint32_t size;
-    if (!s.Open(fd) || !Transfer(fd,&size,4,false)) return;
-    size=ntohl(size);
-    if (size<21 || size>catalog::kLimit+21 || !Transfer(fd,wire,size,false)) return;
-    size_t n=0;
-    if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power"};
-    if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
-    if (plain[0]==10) {
-        if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
+// Owned entirely by Server. No free-form logs, payloads, addresses or credentials.
+char (*history)[192];
+unsigned events=0;
+void Snapshot(char* buf) {
         BatterySnapshot b{};
         bool fresh=Board::GetInstance().GetBatterySnapshot(b) && b.has_data && b.fresh;
         uint8_t reg=0;
@@ -112,14 +106,46 @@ void Serve(int fd) {
         int iin=cx25601n_get_iindpm_ma(&input)==ESP_OK ? int(input) : -1;
         int ichg=cx25601n_get_ichg_ma(&charge)==ESP_OK ? int(charge) : -1;
         int vreg=cx25601n_get_vreg_mv(&target)==ESP_OK ? int(target) : -1;
-        char buf[256];
-        int count=snprintf(buf,sizeof(buf),"1 0 %u 0 0 0 0 %u %u %d %d %d %d %d %d %d %d %d %d %d",
-            (unsigned)boot_id,(unsigned)b.generation,(unsigned)b.age_ms,fresh?b.level:-1,
+        snprintf(buf,144,"%u %u %d %d %d %d %d %d %d %d %d %d %d %d",
+            (unsigned)b.generation,(unsigned)b.age_ms,fresh?b.level:-1,
             fresh && b.voltage_valid?b.voltage_mv:-1,
             fresh && b.current_valid && b.current_sample_fresh?int(b.current_ma):65536,
             fresh?int(b.charging):-1,fresh?int(b.discharging):-1,
-            fresh && b.external_power_valid?int(b.external_power):-1,status,en,iin,ichg,vreg);
-        if (count>0 && count<int(sizeof(buf))) s.Send(fd,buf,count);
+            fresh && b.external_power_valid?int(b.external_power):-1,status,en,iin,ichg,vreg,metalio_wireless_status());
+}
+void Event(const char* name,int rc,bool sample=false) {
+    auto* buf=history[events%64];
+    int len=snprintf(buf,48,"%u %u %s %d ",events+1,unsigned(esp_timer_get_time()/1000),name,rc);
+    if (sample) Snapshot(buf+len);
+    ++events;
+}
+void Serve(int fd) {
+    Session s;
+    uint32_t size;
+    if (!s.Open(fd) || !Transfer(fd,&size,4,false)) return;
+    size=ntohl(size);
+    if (size<21 || size>catalog::kLimit+21 || !Transfer(fd,wire,size,false)) return;
+    size_t n=0;
+    if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs"};
+    if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
+    if (plain[0]==10) {
+        if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
+        char buf[256];
+        int count=snprintf(buf,sizeof(buf),"1 0 %u 0 0 0 0 ",(unsigned)boot_id);
+        Snapshot(buf+count);
+        s.Send(fd,buf,strlen(buf));
+        return;
+    }
+    if (plain[0]==11) {
+        if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
+        size_t used=snprintf(reinterpret_cast<char*>(plain),256,"1 0 %u 0 0 0 0 ",(unsigned)boot_id);
+        for (unsigned i=events>64?events-64:0;i<events;i++) {
+            size_t len=strlen(history[i%64]);
+            if (used+len+1>catalog::kLimit) break;
+            memcpy(plain+used,history[i%64],len);used+=len;plain[used++]='\n';
+        }
+        s.Send(fd,plain,used);
         return;
     }
     strcpy(op,names[plain[0]]); x=plain[1]*256+plain[2]; y=plain[3]*256+plain[4]; length=n-5;
@@ -145,6 +171,7 @@ void Serve(int fd) {
             result.ok=false; strcpy(result.detail,"not persisted");
         }
     }
+    Event(op,result.ok);
     Invalidate();
     char meta[256];
     snprintf(meta,sizeof(meta),"%d %u %u %u %u %u %u %s",result.ok, (unsigned)result.size,(unsigned)boot_id,
@@ -163,8 +190,9 @@ void Server(void*) {
     plain=static_cast<uint8_t*>(heap_caps_malloc(catalog::kLimit+5,MALLOC_CAP_SPIRAM));
     wire=static_cast<uint8_t*>(heap_caps_malloc(chunk+20,MALLOC_CAP_SPIRAM));
     finished=xSemaphoreCreateBinary();
+    history=static_cast<char (*)[192]>(heap_caps_calloc(64,192,MALLOC_CAP_SPIRAM));
     boot_id=esp_random();
-    if (!plain || !wire || !finished || psa_crypto_init()!=PSA_SUCCESS) { ESP_LOGE("M2","init failed"); vTaskDelete(nullptr); return; }
+    if (!history || !plain || !wire || !finished || psa_crypto_init()!=PSA_SUCCESS) { ESP_LOGE("M2","init failed"); vTaskDelete(nullptr); return; }
     nvs_handle_t store;
     if (nvs_open("m2_app",NVS_READONLY,&store)==ESP_OK) {
         length=limit;
@@ -173,6 +201,7 @@ void Server(void*) {
         if (loaded && UiDispatcher::Post([](){SetInitialScript(reinterpret_cast<char*>(plain),length); Done();})) xSemaphoreTake(finished,portMAX_DELAY);
     }
     catalog::Load();
+    Event("boot",esp_reset_reason());
     terminal::StartPairingWifi();
     sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(port);addr.sin_addr.s_addr=htonl(INADDR_ANY);
     int sock=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
@@ -180,7 +209,12 @@ void Server(void*) {
         ESP_LOGE("M2","listen failed");if(sock>=0)close(sock);vTaskDelete(nullptr);return;
     }
     ESP_LOGI("M2","M2_LISTEN");
+    int64_t next=0;
     while(true) {
+        if (esp_timer_get_time()>=next) {
+            Event("power",0,true);
+            next=esp_timer_get_time()+5000000;
+        }
         Invalidate();
         fd_set fds; FD_ZERO(&fds);FD_SET(sock,&fds);timeval tv{1,0};
         if(select(sock+1,&fds,nullptr,nullptr,&tv)<=0) continue;

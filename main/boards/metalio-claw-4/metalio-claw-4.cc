@@ -96,6 +96,11 @@ static esp_ldo_channel_handle_t s_mipi_dsi_phy_ldo_channel = nullptr;
 // 板载 I2C 主总线（端口 1，GPIO 7/8）的全局句柄。
 // 摄像头 SCCB 必须复用此句柄，而不是在同一物理引脚上再分配控制器，
 // 否则两个 I2C 外设会抢总线，导致 GT911 / TCA9555 通信失败。
+#ifdef METALIO_DEV_SERVER
+#include <atomic>
+static std::atomic<int> wx_status{-1};
+extern "C" int metalio_wireless_status() { return wx_status.load(); }
+#endif
 static i2c_master_bus_handle_t s_metalio_claw_4_i2c_bus = NULL;
 
 extern "C" i2c_master_bus_handle_t metalio_claw_4_get_i2c_bus() { return s_metalio_claw_4_i2c_bus; }
@@ -859,6 +864,10 @@ private:
                 board->c_is_found_0x60 = false;
                 board->charge_limit_configured_ = false;
             }
+#ifdef METALIO_DEV_SERVER
+            wx_status.store(board->err==ESP_OK ? (board->charge_limit_configured_ ? 2 : 1) :
+                            (board->err==ESP_ERR_NOT_FOUND ? 0 : -2));
+#endif
             board->l_is_found_0x60 = board->c_is_found_0x60;
         }
     }

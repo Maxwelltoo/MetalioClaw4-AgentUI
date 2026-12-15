@@ -12,6 +12,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -61,7 +62,24 @@ int Hex(uint8_t ch) {
     return -1;
 }
 
+// Only a physical USB command can persist or revoke the development key.
+bool Remember(const uint8_t* key) {
+    nvs_handle_t h;
+    if (nvs_open("m2_debug",NVS_READWRITE,&h)!=ESP_OK) return false;
+    auto rc=key ? nvs_set_blob(h,"key",key,kKeySize) : nvs_erase_key(h,"key");
+    if (!key && rc==ESP_ERR_NVS_NOT_FOUND) rc=ESP_OK;
+    if (rc==ESP_OK) rc=nvs_commit(h);
+    nvs_close(h);
+    return rc==ESP_OK;
+}
 bool Accept(const uint8_t* line, size_t size) {
+    if (size==8 && !memcmp(line,"M2FORGET",8)) {
+        if (!Remember(nullptr)) return false;
+        portENTER_CRITICAL(&key_lock);
+        paired=false;Clear(session_key,sizeof(session_key));
+        portEXIT_CRITICAL(&key_lock);
+        return true;
+    }
     if (size == 5 && !std::memcmp(line, "M2IP?", 5)) return true;
     if (size == 8 && !memcmp(line, "MLRESET!", 8)) return ConfigureLink(nullptr);
     if (size == 80 && !memcmp(line, "MLLINK1:", 8)) {
@@ -77,7 +95,9 @@ bool Accept(const uint8_t* line, size_t size) {
         Clear(config, sizeof(config));
         return ok;
     }
-    if (size != kLineSize || std::memcmp(line, kPair, kPrefixSize)) return false;
+    if (size!=kLineSize) return false;
+    const bool persist=!memcmp(line,"M2SAVE1:",kPrefixSize);
+    if (!persist && std::memcmp(line,kPair,kPrefixSize)) return false;
     uint8_t candidate[kKeySize]{};
     unsigned nonzero = 0;
     for (size_t i = 0; i < kKeySize; ++i) {
@@ -90,6 +110,7 @@ bool Accept(const uint8_t* line, size_t size) {
         candidate[i] = static_cast<uint8_t>((hi << 4) | lo);
         nonzero |= candidate[i];
     }
+    if (nonzero && persist && !Remember(candidate)) nonzero=0;
     if (nonzero) {
         portENTER_CRITICAL(&key_lock);
         std::memcpy(session_key, candidate, kKeySize);
@@ -173,6 +194,12 @@ void StartPairingWifi() {
         esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, NetworkEvent, nullptr) != ESP_OK) {
         ESP_LOGE(kTag, "M2 network initialization failed");
         return;
+    }
+    nvs_handle_t h;
+    if (nvs_open("m2_debug",NVS_READONLY,&h)==ESP_OK) {
+        size_t len=kKeySize;
+        paired=nvs_get_blob(h,"key",session_key,&len)==ESP_OK && len==kKeySize;
+        nvs_close(h);
     }
     StartLink(&station_ip);
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
