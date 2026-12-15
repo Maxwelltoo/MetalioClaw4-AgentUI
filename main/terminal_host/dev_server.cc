@@ -6,6 +6,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 extern "C" int metalio_wireless_status();
+extern "C" size_t metalio_rx_report(char*,size_t,bool);
 #include "terminal_host/view_api.h"
 #include "pairing.h"
 #include "ui_dispatcher.h"
@@ -127,8 +128,17 @@ void Serve(int fd) {
     if (size<21 || size>catalog::kLimit+21 || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
     if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs"};
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver"};
     if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
+    if (plain[0]==12) {
+        if (n!=5 || plain[1] || plain[2]>1 || plain[3] || plain[4]) return;
+        const bool arm=plain[2]!=0;
+        char* out=reinterpret_cast<char*>(plain);
+        size_t head=snprintf(out,64,"1 0 %u 0 0 0 0 ",(unsigned)boot_id);
+        size_t bytes=metalio_rx_report(out+head,catalog::kLimit-head,arm);
+        if (bytes) s.Send(fd,plain,head+bytes);
+        return;
+    }
     if (plain[0]==10) {
         if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
         char buf[256];

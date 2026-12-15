@@ -98,6 +98,11 @@ static esp_ldo_channel_handle_t s_mipi_dsi_phy_ldo_channel = nullptr;
 // 否则两个 I2C 外设会抢总线，导致 GT911 / TCA9555 通信失败。
 #ifdef METALIO_DEV_SERVER
 #include <atomic>
+#include "rx_trace.h"
+static RxTrace rx_trace;
+extern "C" size_t metalio_rx_report(char* out,size_t size,bool arm) {
+    return rx_trace.report(out,size,esp_timer_get_time()/1000,arm);
+}
 static std::atomic<int> wx_status{-1};
 extern "C" int metalio_wireless_status() { return wx_status.load(); }
 #endif
@@ -132,6 +137,12 @@ public:
      * 写入时注意: 仅修改低3位 [2:0]，高5位保持不变
      */
 
+#ifdef METALIO_DEV_SERVER
+    int readConfigByte(uint8_t reg) {
+        uint8_t v=0;
+        return TryReadReg(reg,&v)==ESP_OK ? v : -1;
+    }
+#endif
     bool write0x1e() {
         // Conservative commercial default: preserve reserved bits and set
         // MTP_ILIM_SET to 0.74 A. Do not overwrite 0x15; its power-on value
@@ -143,7 +154,13 @@ public:
             return false;
         }
         const uint8_t limited = static_cast<uint8_t>((current & 0xF8) | 0x03);
+#ifdef METALIO_DEV_SERVER
+        const int temp_raw=readConfigByte(0x15);
+#endif
         err = TryWriteReg(0x1e, limited);
+#ifdef METALIO_DEV_SERVER
+        rx_trace.config(current,temp_raw,err==ESP_OK?readConfigByte(0x1e):-1,err==ESP_OK?readConfigByte(0x15):-1);
+#endif
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "charge limit write failed: %s", esp_err_to_name(err));
             return false;
@@ -847,8 +864,31 @@ private:
             return;
         }
 
+#ifdef METALIO_DEV_SERVER
+        auto capture=[](esp_err_t rc) {
+            auto& io=IOExpander::getInstance();
+            bool u=false,q=false;
+            int usb=io.readLevel(IOExpander::Pin::USB_INSERT_DET,&u)==ESP_OK ? int(u) : -1;
+            int qi=io.readLevel(IOExpander::Pin::WIRELESS_CHARGE_DET,&q)==ESP_OK ? int(q) : -1;
+            rx_trace.sample(esp_timer_get_time()/1000,rc==ESP_OK?1:(rc==ESP_ERR_NOT_FOUND?0:-1),usb,qi);
+        };
+#endif
         while (1) {
+#ifdef METALIO_DEV_SERVER
+            // Extra ACK probes never initiate a write or change the normal retry cadence.
+            const auto due=esp_timer_get_time()/1000+(board->c_is_found_0x60 ? 1000 : 2000);
+            for (;;) {
+                const auto now=esp_timer_get_time()/1000;
+                if (now>=due) break;
+                const bool fast=rx_trace.fast(now);
+                const int wait=fast && due-now>50 ? 50 : int(due-now);
+                vTaskDelay(pdMS_TO_TICKS(wait)+1);
+                if (fast && esp_timer_get_time()/1000<due)
+                    capture(i2c_master_probe(board->i2c_bus_,0x60,20));
+            }
+#else
             vTaskDelay(pdMS_TO_TICKS(board->c_is_found_0x60 ? 1000 : 2000));
+#endif
             board->err = i2c_master_probe(board->i2c_bus_, 0x60, 100);
             if (board->err == ESP_OK) {
                 board->c_is_found_0x60 = true;
@@ -865,6 +905,7 @@ private:
                 board->charge_limit_configured_ = false;
             }
 #ifdef METALIO_DEV_SERVER
+            capture(board->err);
             wx_status.store(board->err==ESP_OK ? (board->charge_limit_configured_ ? 2 : 1) :
                             (board->err==ESP_ERR_NOT_FOUND ? 0 : -2));
 #endif

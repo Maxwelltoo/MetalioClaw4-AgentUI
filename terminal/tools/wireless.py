@@ -49,7 +49,7 @@ def main():
     from client import Client, pair
     from power import decode
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['enroll','forget','logs','follow','status','address'])
+    parser.add_argument('action', choices=['enroll','forget','logs','follow','status','address','receiver','capture'])
     parser.add_argument('--ip', type=ipaddress.IPv4Address)
     args = parser.parse_args()
     if args.action == 'forget':
@@ -74,6 +74,18 @@ def main():
         save(args.ip,key)
         return
     c = Client(load())
+    if args.action in ('receiver','capture'):
+        lines = c.call('receiver', x=int(args.action == 'capture'))[0]['detail'].splitlines()
+        fields = 'last_ms polls errors changes writes fast_ms before_1e before_15 after_1e after_15'.split()
+        header = dict(zip(fields, map(int,lines[0].split()), strict=True))
+        for key in fields[6:]:
+            header[key] = f'0x{header[key]:02X}' if header[key]>=0 else None
+        print(header)
+        print('uptime_ms ack60 usb_p12 qi_p13  (-1 unknown)')
+        for line in lines[1:]:
+            ms,ack,usb,qi = map(int,line.split())
+            print(ms,ack,usb,qi)
+        return
     if args.action == 'status':
         c.command('status')
         return
