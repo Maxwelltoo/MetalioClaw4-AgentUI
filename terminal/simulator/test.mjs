@@ -114,12 +114,81 @@ try {
  },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
  await wait('INBOX_SIMULATED list');await capture('sessions');
  await click(300,200);await wait('INBOX_SIMULATED window');await capture('chat');
- // Polling locks navigation until the reply is dispatched. Click after the next window.
+ // Synchronize history checks with completed polling cycles.
  async function nextReply(command) {
    const marker='INBOX_SIMULATED '+command;
    const length=(await page.inputValue('#log')).split(marker).length;
    await page.waitForFunction(({marker,length})=>document.querySelector('#log').value.split(marker).length>length,{marker,length},{timeout:4000});
  }
+ await nextReply('window');
+ // Drag the LVGL viewport across overlapping windows. Polls alone cannot
+ // satisfy these checks because each step must change the first index.
+ const windowPattern=/INBOX_SIMULATED window (\d+) (\d+) (\d+)/g;
+ async function currentWindow() {
+   const row=Array.from((await page.inputValue('#log')).matchAll(windowPattern)).at(-1);
+   assert.ok(row,'missing history window');
+   return row.slice(1).map(Number);
+ }
+ const [tail,size,total]=await currentWindow();
+ assert.ok(size===8 && tail>0 && tail+size===total,'expected a full tail window');
+ const floating=()=>canvas.evaluate(c=>{
+   const p=c.getContext('2d').getImageData(620,525,1,1).data;
+   return p[0]>230 && p[1]>70 && p[1]<155 && p[2]<30;
+ });
+ const chatPixels=()=>canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(36,150,620,430).data).join(','));
+ const initialChat=sha(await chatPixels());
+ assert.equal(await floating(),false,'already at latest');
+ async function drag(direction) {
+   const b=await canvas.boundingBox();
+   const y=direction<0?180:550;
+   const move=h=>page.mouse.move(b.x+310*b.width/720,b.y+h*b.height/720);
+   await move(y);await page.mouse.down();
+   try {
+     for(let i=1;i<=12;i++){await move(y-direction*i*30);await page.waitForTimeout(21);}
+   } finally {await page.mouse.up();}
+   // Let LVGL finish momentum and the 150 ms host detect the edge.
+   await page.waitForTimeout(1150);
+ }
+ async function crossWindow(direction) {
+   const [before]=await currentWindow();
+   for(let i=0;i<4;i++) {
+     await drag(direction);
+     const [first]=await currentWindow();
+     if((first-before)*direction>0) {
+       // Inertial scrolling may reach another boundary after the first
+       // response. Read the settled position before reversing the drag.
+       let origin=first;
+       for(let j=0;j<5;j++) {
+         await nextReply('window');
+         const [next]=await currentWindow();
+         if(next===origin)return origin;
+         origin=next;
+       }
+       assert.fail('history did not settle');
+     }
+   }
+   assert.fail(`history did not move from ${before} in direction ${direction}`);
+ }
+ const earlier=await crossWindow(-1);await capture('historyEarlier');
+ assert.equal(await floating(),true,'missing latest button');
+ assert.notEqual(sha(await chatPixels()),initialChat);
+ const later=await crossWindow(1);await capture('historyLater');
+ assert.ok(later>earlier && later<=tail);
+ await crossWindow(-1);await nextReply('window');
+ assert.equal(await floating(),true);
+ const positions=Array.from((await page.inputValue('#log')).matchAll(windowPattern),r=>Number(r[1]));
+ const first=positions.filter((p,i)=>i===0 || positions[i-1]!==p);
+ assert.ok(first.length>=4,'expected older, newer and older window requests');
+ for(let i=1;i<first.length;i++)assert.equal(Math.abs(first[i]-first[i-1]),1,'history must move one block at a time');
+ // Release during an in-flight poll. The app must retain the action until
+ // that response arrives, then request the tail without a second tap.
+ const pending='INBOX_PENDING window';
+ const pendingCount=(await page.inputValue('#log')).split(pending).length;
+ await page.waitForFunction(({pending,pendingCount})=>document.querySelector('#log').value.split(pending).length>pendingCount,{pending,pendingCount},{timeout:4000});
+ await click(620,535);await nextReply('window');await nextReply('window');await capture('historyLatest');
+ assert.deepEqual(await currentWindow(),[tail,size,total]);
+ assert.equal(await floating(),false,'latest button must disappear at bottom');
+ assert.equal(sha(await chatPixels()),initialChat,'latest must restore the tail');
  await nextReply('window');
  await click(644,654);await wait('RING_SIMULATED recording');await capture('recording');
  await click(462,654);await wait('VOICE_SIMULATED waiting');await capture('transcribing');
@@ -137,7 +206,7 @@ try {
  await click(74,650);await nextReply('list');
  await nextReply('list');
  await click(74,650);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
- assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),frames,runs};
+ assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),inboxSha256:sha(readFileSync(path)),history:{total,size,first,restored:tail},frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
 } catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}
 finally{await browser?.close();server.close();}

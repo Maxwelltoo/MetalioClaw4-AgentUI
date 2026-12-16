@@ -1,11 +1,23 @@
 -- Local synthetic conversations only. Never touches the NAS, audio or device.
 local system=require('system')
 local clock=system.millis
-local items={
-    {ref='000000000001',title='周末骑行计划',state='end_turn',roles={'user','agent'},
-     blocks={'周六适合去河边骑车吗？','适合上午骑。预计多云，下午有阵雨。\n建议 8 点出发，11 点前返回。\n\n要我规划一条 20 公里的路线吗？'}},
+local ride={ref='000000000001',title='周末骑行计划',state='end_turn',roles={},blocks={}}
+local items={ride,
     {ref='000000000002',title='整理读书笔记',state='waiting',token='fixture',allow=true,action='查看模拟目录',roles={},blocks={}}
 }
+local function append(role,body)
+    table.insert(ride.roles,role);table.insert(ride.blocks,body)
+end
+for i,place in ipairs({'河滨公园','老桥','观景台','自行车驿站','湖心亭','北门'}) do
+    append('user',place..'附近能停下来休息吗？')
+    append('tool','地图 已完成')
+    append('agent',string.format('第 %d 站在%s。沿步道慢行，过路口前请下车。\n这里可以补水，建议休息 10 分钟。',i,place))
+end
+append('user','周六天气呢？')
+append('tool','天气 已完成')
+append('agent','适合上午骑。预计多云，下午有阵雨。\n建议 8 点出发，11 点前返回。')
+append('user','要带什么？')
+append('agent','带水、头盔和轻便雨衣。要我规划一条 20 公里的路线吗？')
 local mode,started='idle',0
 local function voice(action)
     local now=clock()
@@ -44,7 +56,10 @@ local function request(query)
     if cmd=='list' then
         local first=tonumber(ref)*4+1
         value.rows={};value.more=first+3<#items
-        for i=first,math.min(first+3,#items) do table.insert(value.rows,items[i]) end
+        for i=first,math.min(first+3,#items) do
+            local row=items[i]
+            table.insert(value.rows,{ref=row.ref,title=row.title,state=row.state})
+        end
         return value
     end
     local item
@@ -61,13 +76,29 @@ local function request(query)
     elseif cmd=='cancel' or cmd=='cancel_permission' or cmd=='allow_once' then
         item.token=nil;item.until_ms=nil;item.state=cmd=='allow_once' and 'end_turn' or 'cancelled'
     elseif cmd~='window' then return nil,'denied' end
-    local total=#item.blocks
-    local start=cmd=='window' and tonumber(query:match('(%-?%d+)$')) or -1
-    local first=start<0 and math.max(0,total-4) or math.min(start,math.max(total-1,0))
+    local start,count=-1,4
+    if cmd=='window' then
+        local pos,n=query:match('^window %S+ (%-?%d+) (%d+)$')
+        start=tonumber(pos or query:match('^window %S+ (%-?%d+)$'))
+        count=tonumber(n) or 4
+        if not start or start < -1 or count<1 or count>8 then return nil,'denied' end
+    end
+    local blocks,roles=item.blocks,item.roles
+    if #blocks==0 then blocks={'开始一段新对话'};roles={'empty'} end
+    local total=#blocks
+    local tail=start==-1
+    local first=tail and total or math.min(start,total-1)
     value.blocks={};value.roles={};value.total=total;value.first=first
     value.ref=ref;value.state=item.state;value.token=item.token;value.allow=item.allow;value.title=item.action
-    for i=first+1,math.min(first+4,total) do
-        table.insert(value.blocks,item.blocks[i]);table.insert(value.roles,item.roles[i])
+    local bytes=0
+    for n=1,count do
+        local i=tail and first-n+1 or first+n
+        if not blocks[i] then break end
+        bytes=bytes+#blocks[i]:gsub('["\\\n]','xx')
+        if bytes>2200 then break end
+        local at=tail and 1 or n
+        table.insert(value.blocks,at,blocks[i]);table.insert(value.roles,at,roles[i])
+        if tail then value.first=value.first-1 end
     end
     return value
 end

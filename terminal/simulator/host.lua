@@ -20,7 +20,7 @@ package.loaded.terminal = {
     chunks=chunks,
     voice=inbox and inbox.voice or function() return 'unavailable' end,
     every = function(ms, callback)
-        if timer or ms < 1000 or ms > 60000 then return false, 'invalid timer' end
+        if timer or ms < (inbox and 150 or 1000) or ms > 60000 then return false, 'invalid timer' end
         timer = {ms=ms, callback=callback, due=system.millis()+ms}
         return true
     end,
@@ -45,6 +45,7 @@ package.loaded.terminal = {
         elseif argc==3 then return false, 'invalid_argument' end
         if argc>1 and not isInbox and not (simulatedData and simulatedData[name]) and name ~= 'session.send' and name ~= 'session.recv' and name ~= 'rpc.system.uptime' and name ~= 'battery.read' and name ~= 'device.info' and name ~= 'storage.info' and name ~= 'nas.status' then return false, 'unsupported' end
         pending = {name=name, text=text, callback=callback, due=system.millis()+250}
+        if isInbox and text:match('^window ') then print('INBOX_PENDING window') end
         return true
     end,
     exit = function() exiting=true; pending=nil; subscribed=false; return true end
@@ -62,7 +63,9 @@ while not exiting do
         if inbox and name=='agent.inbox' then
             local value,why=inbox.request(text)
             callback(value,why)
-            print('INBOX_SIMULATED '..text:match('^%S+'))
+            local cmd=text:match('^%S+')
+            local info=cmd=='window' and value and string.format(' %d %d %d',value.first,#value.blocks,value.total) or ''
+            print('INBOX_SIMULATED '..cmd..info)
         elseif simulatedData and simulatedData[name] then
             local value=simulatedData[name]
             value.simulated=true

@@ -1,7 +1,7 @@
 -- Adapter over the pinned ESP-Claw LVGL binding. Uses the board's packed MA2
 -- bytes, not a separate collection of browser icons or an app-specific redraw.
 local lv = require('lvgl')
-assert(lv._scroll,'Outdated simulator: run bash build.sh in terminal/simulator')
+assert(lv._scroll and lv._text_width,'Outdated simulator: run bash build.sh in terminal/simulator')
 local colors={bg=0x101211,card=0x191c1a,raised=0x222624,text=0xf3f2ed,muted=0xa2a59f,
     accent=0xff6d00,ink=0x101211,warning=0xf0b449,danger=0xff5b51,green=0x5bdba0}
 local fonts,icons={},{}
@@ -62,12 +62,34 @@ local function displayImage(image,name)
     image:set_raw_argb8888(i.w,i.h,i.data)
     image:set_size(i.w,i.h)
 end
+-- Only labels explicitly opted into icons may translate @tokens from text.
+local iconLabels=setmetatable({},{__mode='k'})
 local function extend(obj,kind)
     local methods=getmetatable(obj).__index
     if methods._metalio then return end
     methods._metalio=true
-    local style,size=methods.set_style,methods.set_size
+    local style,size,set_text=methods.set_style,methods.set_size,methods.set_text
+    local function caption(o,text)
+        local icon=iconLabels[o]
+        icon.text=text
+        if icon.enabled and text:sub(1,1)=='@' then
+            if lv._symbol(o,text,true) then icon.symbol=true;return true end
+        end
+        if icon.symbol then
+            style(o,{font=icon.font or fonts.body})
+            icon.symbol=false
+        end
+        return set_text(o,text)
+    end
     methods.set_style=function(o,s)
+        local icon=iconLabels[o]
+        local refresh=icon and (s.icon~=nil or s.font~=nil)
+        if icon and s.icon~=nil then
+            assert(type(s.icon)=='boolean','icon must be boolean')
+            local copy={};for k,v in pairs(s) do if k~='icon' then copy[k]=v end end
+            icon.enabled=s.icon
+            s=copy
+        end
         if type(s.font)=='string' then
             local f=s.font
             if not fonts[f] then
@@ -78,10 +100,15 @@ local function extend(obj,kind)
             copy.font=fonts[f];s=copy
         end
         if kind=='bar' and s.text_color then lv._progress(o,s.text_color) end
-        return style(o,s)
+        if icon and s.font then icon.font=s.font end
+        local result=style(o,s)
+        if refresh then caption(o,icon.text) end
+        return result
     end
     if kind=='label' then
         methods.height=lv._measure
+        methods.text_width=lv._text_width
+        methods.set_text=caption
         methods.set_size=function(o,w,h)
             if h=='auto' then return lv._auto(o,w) end
             return size(o,w,h)
@@ -106,7 +133,8 @@ for _,kind in ipairs({'container','label','button','textarea','bar','image'}) do
         if kind=='bar' then params.min=0;params.max=100 end
         local o=create(parent,params)
         extend(o,kind)
-        if kind=='container' then
+        if kind=='label' then iconLabels[o]={text=opts.text or ''}
+        elseif kind=='container' then
             o:set_style({pad=0,border_width=0,bg_opa=0,radius=0})
             o:set_scroll({dir='ver',scrollbar='auto'})
         elseif kind=='image' then o:set_src(opts.src)
