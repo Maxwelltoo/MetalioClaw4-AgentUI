@@ -313,6 +313,9 @@ struct HomeState {
     bool charging = false;
     bool charging_candidate = false;
     uint32_t charging_candidate_since_tick = 0;
+    lv_point_t expression_start{};
+    bool expression_dragged = false;
+    int carousel_start_y = 0;
     bool conversation_active = false;
     bool standby = false;
     bool rendering_paused = false;
@@ -1196,6 +1199,7 @@ void OnCarouselPressed(lv_event_t* event) {
         lv_point_t point;
         lv_indev_get_point(indev, &point);
         state->pointer_start_x = point.x;
+        state->carousel_start_y = point.y;
         state->pointer_last_x = point.x;
         state->pointer_last_us = esp_timer_get_time();
         state->pointer_active = true;
@@ -1244,6 +1248,12 @@ void OnCarouselReleased(lv_event_t* event) {
     if (!state->pointer_active) return;
     state->pointer_active = false;
     state->suppress_click = state->pointer_moved;
+    if (auto* indev = lv_event_get_indev(event)) {
+        lv_point_t point;
+        lv_indev_get_point(indev, &point);
+        if (std::abs(point.y - state->carousel_start_y) >= kDragThreshold)
+            state->suppress_click = true;
+    }
     StartCarouselMotion(
         state, state->pointer_moved ? state->carousel_velocity * kReleaseBoost
                                    : 0.0f);
@@ -1292,9 +1302,24 @@ void OnOpenApp(lv_event_t* event) {
     OpenAppFromCurrentCarouselPosition(state, screen);
 }
 
+void OnExpressionTouch(lv_event_t* event) {
+    auto* state = static_cast<HomeState*>(lv_event_get_user_data(event));
+    auto* indev = lv_event_get_indev(event);
+    if (!state || !indev) return;
+    lv_point_t point;
+    lv_indev_get_point(indev, &point);
+    if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+        state->expression_start = point;
+        state->expression_dragged = false;
+    } else if (std::abs(point.x - state->expression_start.x) >= kDragThreshold ||
+               std::abs(point.y - state->expression_start.y) >= kDragThreshold) {
+        state->expression_dragged = true;
+    }
+}
+
 void OnExpressionClicked(lv_event_t* event) {
     auto* state = static_cast<HomeState*>(lv_event_get_user_data(event));
-    if (state != nullptr && state->actions.toggle_listening) {
+    if (state != nullptr && !state->expression_dragged && state->actions.toggle_listening) {
         // Wake first, then let the requested listening state queue behind the
         // wake animation. The touch must never be swallowed by expression sleep.
         IdlePower::Get().NotifyActivity();
@@ -1481,8 +1506,7 @@ lv_obj_t* Renderer::Create(RendererActions actions) {
     lv_obj_set_pos(state->listening_hit_area, 0, kHeroTop);
     lv_obj_add_flag(state->listening_hit_area, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(state->listening_hit_area, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(state->listening_hit_area, OnExpressionClicked,
-                        LV_EVENT_CLICKED, state);
+
 
     state->conversation_exit_hit_area = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(state->conversation_exit_hit_area);
@@ -1494,8 +1518,12 @@ lv_obj_t* Renderer::Create(RendererActions actions) {
     lv_obj_add_flag(state->conversation_exit_hit_area, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(state->conversation_exit_hit_area,
                        LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(state->conversation_exit_hit_area,
-                        OnExpressionClicked, LV_EVENT_CLICKED, state);
+    for (auto* area : {state->listening_hit_area, state->conversation_exit_hit_area}) {
+        lv_obj_add_event_cb(area, OnExpressionTouch, LV_EVENT_PRESSED, state);
+        lv_obj_add_event_cb(area, OnExpressionTouch, LV_EVENT_PRESSING, state);
+        lv_obj_add_event_cb(area, OnExpressionTouch, LV_EVENT_RELEASED, state);
+        lv_obj_add_event_cb(area, OnExpressionClicked, LV_EVENT_CLICKED, state);
+    }
     lv_obj_add_flag(state->conversation_exit_hit_area, LV_OBJ_FLAG_HIDDEN);
 
     state->carousel = lv_obj_create(state->root);

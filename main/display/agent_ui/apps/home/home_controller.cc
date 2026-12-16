@@ -36,10 +36,8 @@ void Controller::HandleIntent(const Intent& intent) {
         return;
     }
 
-    if (state_.agent_state == AgentState::Idle) {
-        state_.agent_state = AgentState::Connecting;
-        PublishState();
-    }
+    // ToggleChatState may decline without a callback. Only an actual
+    // AgentStateChanged event may hide the launcher and install the overlay.
     command_sink_({.type = CommandType::ToggleListening, .target = ScreenId::Home});
 }
 
