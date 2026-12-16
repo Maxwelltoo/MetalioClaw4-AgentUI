@@ -149,6 +149,15 @@ static void caption(widget_t *w, const char *text)
         {"@latest", "\xef\x84\x83", LV_SYMBOL_DOWN, "最新", 0xf103, 0xf078},
         {"@prev", "\xef\x84\x84", LV_SYMBOL_LEFT, "<", 0xf104, 0xf053},
         {"@next", "\xef\x84\x85", LV_SYMBOL_RIGHT, ">", 0xf105, 0xf054},
+        {"@keyboard", LV_SYMBOL_KEYBOARD, LV_SYMBOL_KEYBOARD, "键盘", 0xf11c, 0xf11c},
+        {"@wake", "\xef\x80\xa5", LV_SYMBOL_BELL, "唤醒", 0xf025, 0xf0f3},
+        {"@wakeoff", "\xef\x84\xb1", LV_SYMBOL_MUTE, "关闭", 0xf131, 0xf026},
+        {"@cancel", LV_SYMBOL_CLOSE, LV_SYMBOL_CLOSE, "取消", 0xf00d, 0xf00d},
+        {"@trash", "\xef\x87\xb8", LV_SYMBOL_TRASH, "清空", 0xf1f8, 0xf2ed},
+        {"@edit", "\xef\x81\x84", LV_SYMBOL_EDIT, "编辑", 0xf044, 0xf304},
+        {"@retry", LV_SYMBOL_REFRESH, LV_SYMBOL_REFRESH, "重试", 0xf021, 0xf021},
+        {"@upload", "\xef\x83\xae", LV_SYMBOL_UPLOAD, "上传", 0xf0ee, 0xf093},
+        {"@speaker", LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_VOLUME_MAX, "朗读", 0xf028, 0xf028},
     };
     const lv_font_t *font = w->plain_font;
     w->icon_name = NULL;
@@ -165,6 +174,18 @@ static void caption(widget_t *w, const char *text)
             font = LV_FONT_DEFAULT;
         } else text = icons[i].fallback;
         break;
+    }
+    /* The board has a keyboard only in Montserrat 14. Scale its centered
+       button caption, then restore normal size when a button is reused. */
+    if (w->kind == BUTTON) {
+        bool keyboard = font == LV_FONT_DEFAULT && font->line_height < 24 &&
+                        w->icon_name && !strcmp(w->icon_name, "@keyboard");
+        int32_t scale = keyboard ? LV_SCALE_NONE * 2 : LV_SCALE_NONE;
+        if (lv_obj_get_style_transform_scale_x(w->text, 0) != scale) {
+            lv_obj_set_style_transform_pivot_x(w->text, lv_pct(50), 0);
+            lv_obj_set_style_transform_pivot_y(w->text, lv_pct(50), 0);
+            lv_obj_set_style_transform_scale(w->text, scale, 0);
+        }
     }
     if (font != lv_obj_get_style_text_font(w->text, LV_PART_MAIN)) lv_obj_set_style_text_font(w->text, font, 0);
     if (strcmp(lv_label_get_text(w->text), text)) lv_label_set_text(w->text, text);

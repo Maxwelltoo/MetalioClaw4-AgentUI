@@ -128,7 +128,7 @@ bool Start(const Script& script, bool inbox=false) {
 #ifdef METALIO_DEV_SERVER
     if (package) { host.assets=package->assets; host.assets_size=package->assets_size; }
     if (inbox) host.voice=[](const char* action,const char* value,const char** text) {
-        if (!owner || Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) action="cancel";
+        if (StandbyView::IsActive() || !owner || Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) action="cancel";
         return terminal::SpeechControl(action,value,text);
     };
 #endif
@@ -342,7 +342,7 @@ void CheckExit(lv_timer_t*) {
     }
 #ifdef METALIO_DEV_SERVER
     if (drawer.Active()) {
-        if (Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) {
+        if (StandbyView::IsActive() || Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) {
             terminal::SpeechControl("cancel",nullptr,nullptr);
             return;
         }

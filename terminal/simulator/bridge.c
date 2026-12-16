@@ -79,7 +79,11 @@ static int symbol(lua_State *L) {
         {"@list", LV_SYMBOL_LIST}, {"@stop", LV_SYMBOL_STOP}, {"@down", LV_SYMBOL_DOWN},
         {"@play", LV_SYMBOL_PLAY}, {"@plus", LV_SYMBOL_PLUS}, {"@tool", LV_SYMBOL_SETTINGS},
         {"@check", LV_SYMBOL_OK}, {"@latest", LV_SYMBOL_DOWN},
-        {"@prev", LV_SYMBOL_LEFT}, {"@next", LV_SYMBOL_RIGHT}, {NULL,NULL}
+        {"@prev", LV_SYMBOL_LEFT}, {"@next", LV_SYMBOL_RIGHT},
+        {"@keyboard", LV_SYMBOL_KEYBOARD}, {"@wake", LV_SYMBOL_BELL}, {"@wakeoff", LV_SYMBOL_MUTE},
+        {"@cancel", LV_SYMBOL_CLOSE}, {"@trash", LV_SYMBOL_TRASH}, {"@edit", LV_SYMBOL_EDIT},
+        {"@retry", LV_SYMBOL_REFRESH}, {"@upload", LV_SYMBOL_UPLOAD}, {"@speaker", LV_SYMBOL_VOLUME_MAX},
+        {NULL,NULL}
     };
     const char *glyph = NULL;
     for (int i=0; icons[i].key; i++) if (!strcmp(icons[i].key,name)) glyph=icons[i].glyph;
