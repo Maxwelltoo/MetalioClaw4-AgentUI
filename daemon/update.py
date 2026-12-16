@@ -49,7 +49,7 @@ print('active, prior release retained:',backup.name)
 def bundle():
     files = {name:(ROOT/'daemon'/name).read_bytes() for name in ('metalio.py','sources.py','acp_client.py','inbox.py','conversation.py','hardware_mcp.py','voice_wire.py','speech.py')}
     files['collect.py'] = (APPS/'nas-monitor/collect.py').read_bytes()
-    for app in ('today','magpie','cards'):
+    for app in ('today','health','magpie','cards'):
         for name in ('manifest.json','schema.json','collect.py'):
             files[f'collectors/{app}/{name}'] = (APPS/app/name).read_bytes()
     return files

@@ -2,12 +2,77 @@
   "date": "2032-05-01",
   "weekday": "星期六",
   "calendar": "劳动节（休息日）",
-  "weather": "晴转多云   16 ~ 25 C",
-  "tomorrow": "阵雨   14 ~ 20 C",
   "updated": "2032-05-01 08:15",
-  "steps": 6842,
-  "steps_date": "2032-04-30",
-  "sleep": "7 小时 38 分",
-  "weight": "61.8 kg",
-  "weight_date": "2032-05-01"
+  "days": [
+    {
+      "date": "2032-05-01",
+      "label": "今天",
+      "sky": "晴转多云",
+      "night": "多云",
+      "temp": "16 ~ 25 C",
+      "rain": "0.0 mm",
+      "humidity": 60,
+      "uv": 4
+    },
+    {
+      "date": "2032-05-02",
+      "label": "明天",
+      "sky": "阵雨",
+      "night": "小雨",
+      "temp": "17 ~ 26 C",
+      "rain": "1.5 mm",
+      "humidity": 61,
+      "uv": 4
+    },
+    {
+      "date": "2032-05-03",
+      "label": "周一",
+      "sky": "晴",
+      "night": "晴",
+      "temp": "18 ~ 27 C",
+      "rain": "0.0 mm",
+      "humidity": 62,
+      "uv": 4
+    },
+    {
+      "date": "2032-05-04",
+      "label": "周二",
+      "sky": "雷阵雨",
+      "night": "中雨",
+      "temp": "19 ~ 28 C",
+      "rain": "5.2 mm",
+      "humidity": 63,
+      "uv": 4
+    },
+    {
+      "date": "2032-05-05",
+      "label": "周三",
+      "sky": "多云",
+      "night": "晴",
+      "temp": "20 ~ 29 C",
+      "rain": "0.0 mm",
+      "humidity": 64,
+      "uv": 4
+    },
+    {
+      "date": "2032-05-06",
+      "label": "周四",
+      "sky": "雾",
+      "night": "阴",
+      "temp": "21 ~ 30 C",
+      "rain": "0.0 mm",
+      "humidity": 65,
+      "uv": 4
+    },
+    {
+      "date": "2032-05-07",
+      "label": "周五",
+      "sky": "阴",
+      "night": "小雨",
+      "temp": "22 ~ 31 C",
+      "rain": "0.3 mm",
+      "humidity": 66,
+      "uv": 4
+    }
+  ]
 }

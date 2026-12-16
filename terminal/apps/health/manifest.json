@@ -1,0 +1,16 @@
+{
+  "id": "io.metalio.health",
+  "name": "健康",
+  "version": "1.0.0",
+  "entry": "main.lua",
+  "capabilities": [
+    "data.health"
+  ],
+  "storage": {
+    "package": "internal",
+    "data": "none"
+  },
+  "collector": {
+    "ttl_s": 60
+  }
+}

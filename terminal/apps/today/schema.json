@@ -2,28 +2,80 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["date", "weekday"],
-  "dependentRequired": {
-    "steps": ["steps_date"], "steps_date": ["steps"],
-    "weight": ["weight_date"], "weight_date": ["weight"],
-    "sleep_date": ["sleep"]
-  },
+  "required": [
+    "date",
+    "weekday"
+  ],
   "$defs": {
-    "day": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
-    "weather": {"type": "string", "minLength": 1, "maxLength": 21, "pattern": "^[一-鿿（）() ·0-9~C-]+$"}
+    "day": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    }
   },
   "properties": {
-    "date": {"$ref": "#/$defs/day"},
-    "weekday": {"type": "string", "pattern": "^星期[一二三四五六日]$"},
-    "calendar": {"type": "string", "pattern": "^[一-鿿（）() ·]{1,12}$"},
-    "weather": {"$ref": "#/$defs/weather"},
-    "tomorrow": {"$ref": "#/$defs/weather"},
-    "updated": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} ([01][0-9]|2[0-3]):[0-5][0-9]$"},
-    "steps": {"type": "integer", "minimum": 0, "maximum": 2147483647},
-    "steps_date": {"$ref": "#/$defs/day"},
-    "weight": {"type": "string", "pattern": "^([1-9][0-9]{0,2}[.][0-9]|0[.][1-9]) kg$"},
-    "weight_date": {"$ref": "#/$defs/day"},
-    "sleep": {"type": "string", "pattern": "^(([0-9]|1[0-9]|2[0-3]) 小时 [0-5][0-9]|24 小时 00) 分$"},
-    "sleep_date": {"$ref": "#/$defs/day"}
+    "date": {
+      "$ref": "#/$defs/day"
+    },
+    "weekday": {
+      "type": "string",
+      "pattern": "^星期[一二三四五六日]$"
+    },
+    "updated": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} ([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "calendar": {
+      "type": "string",
+      "pattern": "^[一-鿿（）() ·]{1,12}$"
+    },
+    "days": {
+      "type": "array",
+      "minItems": 7,
+      "maxItems": 7,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "date",
+          "label"
+        ],
+        "properties": {
+          "date": {
+            "$ref": "#/$defs/day"
+          },
+          "label": {
+            "type": "string",
+            "pattern": "^(今天|明天|周[一二三四五六日])$"
+          },
+          "sky": {
+            "type": "string",
+            "pattern": "^[一-鿿（）() ·]{1,8}$"
+          },
+          "night": {
+            "type": "string",
+            "pattern": "^[一-鿿（）() ·]{1,8}$"
+          },
+          "temp": {
+            "type": "string",
+            "pattern": "^-?[0-9]{1,2} ~ -?[0-9]{1,2} C$"
+          },
+          "humidity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "uv": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 50
+          },
+          "rain": {
+            "type": "string",
+            "pattern": "^[0-9]{1,4}[.][0-9] mm$"
+          }
+        }
+      }
+    }
   }
 }

@@ -1,6 +1,6 @@
-"""Read one Today snapshot. Never forward command diagnostics or personal events."""
+"""A seven-day weather projection. Keep all private events and location off the wire."""
+from datetime import date, datetime, timedelta
 import json
-from datetime import date, datetime
 from pathlib import Path
 import re
 import subprocess
@@ -28,6 +28,8 @@ def words(value, limit):
 
 
 def calendar(out, source, today):
+    if source.get('date') != today.isoformat():
+        return
     dates = obj(source.get('dates'))
     through = day(dates.get('holiday_valid_through'))
     if dates.get('expired') is True or (through and through < today):
@@ -38,78 +40,70 @@ def calendar(out, source, today):
             out['calendar'] = kind
 
 
-def forecast(out, weather, today):
+def forecast(item, target, offset):
+    label = ('今天','明天')[offset] if offset < 2 else '周' + '一二三四五六日'[target.weekday()]
+    result = {'date': target.isoformat(), 'label': label}
+    for key, name in (('day_text','sky'),('night_text','night')):
+        sky = words(item.get(key), 8)
+        if sky:
+            result[name] = sky
+    low, high = item.get('low'), item.get('high')
+    if integer(low, -99, 99) and integer(high, low, 99):
+        result['temp'] = f'{low} ~ {high} C'
+    for key, name, limit in (('uv', 'uv', 50), ('humidity_pct', 'humidity', 100)):
+        if integer(item.get(key), 0, limit):
+            result[name] = item[key]
+    mm = item.get('precip_mm')
+    if type(mm) in (int,float) and 0 <= mm <= 9999:
+        result['rain'] = f'{mm:.1f} mm'
+    return result
+
+
+def collect(source, date_source=None):
+    today = day(obj(source).get('date'))
+    if not today:
+        raise ValueError('missing date')
+    out = {'date': today.isoformat(), 'weekday': '星期' + '一二三四五六日'[today.weekday()]}
+    calendar(out, obj(date_source) if date_source is not None else source, today)
+    weather = obj(source.get('weather'))
     days = weather.get('days')
     if weather.get('ok') is not True or not isinstance(days, list):
-        return
+        return out
     stamp = weather.get('updated')
-    if isinstance(stamp, str):
+    if isinstance(stamp, str) and ('T' in stamp or ' ' in stamp):
         try:
             updated = datetime.fromisoformat(stamp)
         except ValueError:
             pass
         else:
-            if 'T' in stamp or ' ' in stamp:
-                out['updated'] = updated.isoformat(timespec='minutes')[:16].replace('T', ' ')
-    for item in map(obj, days):
-        target = day(item.get('date'))
-        if not target or (target - today).days not in (0, 1):
-            continue
-        sky = words(item.get('day_text'), 7)
-        low, high = item.get('low'), item.get('high')
-        temp = None
-        if integer(low, -99, 99) and integer(high, low, 99):
-            temp = f'{low} ~ {high} C'
-        if sky or temp:
-            out['weather' if target == today else 'tomorrow'] = '   '.join(filter(None, (sky, temp)))
-
-
-def health(out, body, today):
-    if body.get('ok') is not True:
-        return
-    steps = obj(body.get('steps'))
-    candidates = []
-    for key in ('today', 'yesterday'):
-        stamp = day(steps.get(key + '_date'))
-        count = steps.get(key)
-        if stamp and stamp <= today and integer(count, 0, 2147483647):
-            candidates.append((stamp, count))
-    if candidates:
-        stamp, count = max(candidates, key=lambda pair: pair[0])
-        out.update(steps=count, steps_date=stamp.isoformat())
-    weight = obj(body.get('weight'))
-    stamp, kg = day(weight.get('date')), weight.get('kg')
-    if stamp and stamp <= today and type(kg) in (int, float) and 0.1 <= kg <= 999:
-        out.update(weight=f'{kg:.1f} kg', weight_date=stamp.isoformat())
-    sleep = obj(body.get('sleep'))
-    minutes = sleep.get('asleep_min')
-    if integer(minutes, 0, 1440):
-        out['sleep'] = f'{minutes // 60} 小时 {minutes % 60:02} 分'
-        end = sleep.get('end')
-        stamp = day(end[:10]) if isinstance(end, str) else None
-        if stamp and stamp <= today:
-            out['sleep_date'] = stamp.isoformat()
-
-
-def collect(source):
-    today = day(obj(source).get('date'))
-    if not today:
-        raise ValueError('missing date')
-    out = {'date': today.isoformat(), 'weekday': '星期' + '一二三四五六日'[today.weekday()]}
-    calendar(out, source, today)
-    forecast(out, obj(source.get('weather')), today)
-    health(out, obj(source.get('body')), today)
+            out['updated'] = updated.isoformat(timespec='minutes')[:16].replace('T', ' ')
+    # Use the actual date key, so gaps and out-of-order entries do not shift labels.
+    index = {day(d.get('date')): d for d in map(obj, days)}
+    out['days'] = []
+    for offset in range(7):
+        target = today + timedelta(days=offset)
+        out['days'].append(forecast(index.get(target, {}), target, offset))
     return out
 
 
+def command(section, timeout):
+    result = subprocess.run([str(Path.home()/'workspace/bin/today'), section, '--json'],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=True, timeout=timeout)
+    return json.loads(result.stdout)
+
+
 def main():
+    errors = (OSError, ValueError, RecursionError, OverflowError, subprocess.SubprocessError)
     try:
-        result = subprocess.run([str(Path.home() / 'workspace/bin/today'), '--json'],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, check=True, timeout=9)
-        data = collect(json.loads(result.stdout.decode('utf-8')))
+        weather = command('weather', 8)
+        try:
+            dates = command('date', 2)
+        except errors:
+            dates = {}
+        data = collect(weather, dates)
         print(json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False))
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+    except errors:
         return 1
     return 0
 

@@ -11,37 +11,32 @@ local function panel(y,h,color,r)
     local o=lv.label(screen,{x=34,y=y,w=652,h=h,text=''})
     o:set_style({bg_color=color,bg_opa=255,radius=r})
 end
-local function button(x,w,s,bg,fg)
-    local b=lv.button(screen,{x=x,y=612,w=w,h=84,text=s})
+local function button(x,y,w,s,bg,fg)
+    local b=lv.button(screen,{x=x,y=y,w=w,h=84,text=s})
     b:set_style({bg_color=bg,bg_opa=255,radius=14,text_color=fg})
     return b
 end
-text(34,75,110,'今日',c.text,'title')
-local date=text(149,75,349,'',c.muted,'body')
-local status=text(557,82,129,'读取中',c.warning,'small')
-panel(128,208,c.card,15)
-local days={}
-for i,day in ipairs({'今天','明天'}) do
-    local y=132+(i-1)*100
-    local icon=lv.image(screen,{x=760,y=y,src='cloud'})
-    text(159,y+15,92,day,c.muted,'small')
-    days[i]={icon=icon,value=text(159,y+44,512,'--',c.text,'title'),y=y}
+text(34,75,102,'天气',c.text,'title')
+local date=text(143,76,375,'',c.muted)
+local status=text(540,82,146,'读取中',c.warning,'small')
+panel(128,180,c.card,15)
+local icon=lv.image(screen,{x=760,y=170,src='cloud'})
+local chosen=text(168,144,260,'',c.green,'small')
+local sky=text(168,185,249,'--',c.text,'title')
+local temp=text(431,185,243,'--',c.text,'title')
+local night=text(168,246,498,'--',c.muted)
+panel(322,96,c.card,15)
+local measures={}
+for i,name in ipairs({'降水量','湿度','紫外线指数'}) do
+    local x=58+(i-1)*210
+    text(x,331,194,name,c.muted,'small')
+    measures[i]=text(x,365,194,'--',c.text)
 end
-local calendar=text(240,147,426,'',c.green,'small')
-local updated=text(40,352,646,'天气更新  --',c.muted,'small')
-panel(392,178,c.card,15)
-local health={}
-for i,name in ipairs({'步数','睡眠','体重'}) do
-    local y=404+(i-1)*58
-    text(54,y,100,name,c.muted)
-    health[i]={value=text(166,y,263,'--',c.text),stamp=text(475,y+6,190,'--',c.muted,'small')}
-end
+local calendar=text(35,436,286,'',c.muted,'small')
+local updated=text(333,436,353,'',c.muted,'small')
 panel(588,2,c.raised,0)
-button(34,84,'@back',c.raised,c.text):on('clicked',t.exit)
-local reload=button(132,554,'刷新',c.accent,c.ink)
-
--- Only classify explicit source text. A bare temperature, missing data or an
--- unknown weather condition has no icon, and never implies a sunny day.
+button(34,612,84,'@back',c.raised,c.text):on('clicked',t.exit)
+local reload=button(132,612,554,'刷新',c.accent,c.ink)
 local function symbol(s)
     if not s then return end
     local has=t.contains
@@ -53,34 +48,44 @@ local function symbol(s)
     if has(s,'阴') then return 'cloud' end
     if has(s,'晴') then return 'sun' end
 end
-local function forecast(row,s)
-    local image=symbol(s)
-    if image then row.icon:set_src(image) end
-    row.icon:set_pos(image and 46 or 760,row.y)
-    row.value:set_text(s or '--')
+local tabs,days,index,base={},{},1,nil
+local function select(i)
+    index=i
+    for j,b in ipairs(tabs) do
+        b:set_text(days[j] and days[j].label or '--')
+        b:set_style({bg_color=i==j and c.accent or c.raised,text_color=i==j and c.ink or c.text})
+    end
+    local row=days[i] or {}
+    chosen:set_text(row.date or '暂无预报')
+    local image=symbol(row.sky)
+    if image then icon:set_src(image) end
+    icon:set_pos(image and 52 or 760,170)
+    sky:set_text(row.sky or '--')
+    temp:set_text(row.temp or '--')
+    night:set_text('夜间    '..(row.night or '--'))
+    measures[1]:set_text(row.rain or '--')
+    measures[2]:set_text(row.humidity and (row.humidity..'%') or '--')
+    measures[3]:set_text(row.uv and (row.uv..'') or '--')
 end
-local function metric(i,value,stamp,today)
-    local row=health[i]
-    local current=stamp and stamp==today
-    row.value:set_text(value or '--')
-    row.stamp:set_text(value and (current and '今天' or stamp or '日期未知') or '--')
-    row.stamp:set_style({text_color=current and c.green or (value and c.warning or c.muted)})
+for i=1,7 do
+    local b=button(34+(i-1)*94,481,88,'--',c.raised,c.text)
+    tabs[i]=b
+    b:on('clicked',function() if days[i] then select(i) end end)
 end
 local function render(d,err)
     local ok=d and d.date and not err
     if not ok then d={} end
     local reason=err=='offline' and '离线' or err=='timeout' and '请求超时' or '暂不可用'
-    status:set_text(ok and (d.simulated and '模拟数据' or '') or reason)
+    days=d.days or {}
+    if base~=d.date or not days[index] then index=1 end
+    base=d.date
+    status:set_text(ok and days[1] and (d.simulated and '模拟数据' or '') or reason)
     date:set_text(ok and (d.date..'  '..(d.weekday or '')) or '')
     calendar:set_text(ok and (d.calendar or '日历不可用') or '请稍后重试')
     calendar:set_style({text_color=d.calendar and d.calendar~='日历已过期' and c.green or c.warning})
-    forecast(days[1],d.weather)
-    forecast(days[2],d.tomorrow)
-    updated:set_text('天气更新  '..(d.updated or '--'))
-    metric(1,d.steps and (d.steps..' 步'),d.steps_date,d.date)
-    metric(2,d.sleep,d.sleep_date,d.date)
-    metric(3,d.weight,d.weight_date,d.date)
-    reload:set_text(ok and '刷新' or '重试')
+    updated:set_text('更新  '..(d.updated or '--'))
+    select(index)
+    reload:set_text(days[1] and '刷新' or '重试')
 end
 local function refresh()
     local ok,err=t.request('data.today',render)

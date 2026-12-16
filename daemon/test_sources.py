@@ -19,7 +19,7 @@ class SourceTests(unittest.TestCase):
         def read(name):
             return service.device((bytes([1,5,45,1,2,208,2,208,len(name)])+name).ljust(144,b'\0'))
         self.assertEqual(read(b'../today')[0], metalio.DENIED)
-        for name in ('today','magpie'):
+        for name in ('today','health','magpie'):
             c = Collector(Path(__file__).resolve().parents[1]/'terminal/apps'/name)
             fixture = json.loads((c.directory/'fixture.json').read_bytes())
             service.sources[name.encode()] = c

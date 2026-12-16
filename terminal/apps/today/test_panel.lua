@@ -26,13 +26,23 @@ local env={require=function(m) return m=='lvgl' and lv or t end,ipairs=ipairs}
 assert(loadfile('main.lua','t',env))()
 for sky,key in pairs({['晴转多云']='mix',['阴']='cloud',['晴']='sun',['雷阵雨']='storm',
                       ['大雪']='snow',['雾']='fog',['小雨']='rain'}) do
-    cb({date='2032-05-01',weather=sky..'   21 ~ 24 C',steps=0,steps_date='2032-05-01'})
-    assert(find('src',key) and find('text','0 步'))
+    cb({date='2032-05-01',days={{label='今天',sky=sky,humidity=0,uv=0}}})
+    assert(find('src',key) and find('text','0%') and find('text','0'))
     assert(io.open('assets/'..key..'.png','rb')):close()
 end
-cb({date='2032-05-01',weather='21 ~ 24 C'})
+local days={}
+for i=1,7 do days[i]={label='选'..i,temp=i..' C'} end
+for i=1,7 do
+    cb({date='2032-05-01',days=days})
+    find('text','选'..i).click()
+    assert(find('text',i..' C'))
+end
 for _,o in ipairs(widgets) do assert(not o.src or o.x>=720) end
+cb({date='2032-05-01',days=days})
+assert(find('text','7 C'))
+cb({date='2032-05-02',days=days})
+assert(find('text','1 C'))
 cb(nil,'offline')
-assert(find('text','重试'))
+assert(find('text','重试') and not find('text','1 C'))
 find('text','@back').click()
 assert(exited)
