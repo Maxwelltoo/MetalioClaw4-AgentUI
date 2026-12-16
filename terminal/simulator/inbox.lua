@@ -18,21 +18,24 @@ append('tool','天气 已完成')
 append('agent','适合上午骑。预计多云，下午有阵雨。\n建议 8 点出发，11 点前返回。')
 append('user','要带什么？')
 append('agent','带水、头盔和轻便雨衣。要我规划一条 20 公里的路线吗？')
-local mode,started='idle',0
+-- One synthetic utterance per launch. Rearming after cancel must stay quiet.
+local mode,started,wakePending='idle',0,true
 local function voice(action)
-    local now=clock()
+    local now,previous=clock(),mode
     if action=='arm' then mode='armed'
     elseif action=='record' then mode='recording'
     elseif action=='finish' then mode='waiting'
     elseif action=='speak' then mode='playing'
     elseif action=='cancel' then mode='idle' end
-    if action~='poll' then started=now end
+    if action~='poll' and mode~=previous then started=now end
     local elapsed=now-started
-    if mode=='armed' and elapsed>1800 then mode='recording';started=now
+    if mode=='armed' and wakePending and elapsed>=2500 then
+        wakePending=false;mode='recording';started=now
+        print('WAKE_WORD_SIMULATED')
     elseif mode=='recording' and elapsed>=15000 then mode='captured'
     elseif mode=='waiting' and elapsed>1800 then mode='result'
     elseif mode=='playing' and elapsed>3000 then mode='idle' end
-    if action~='poll' or mode=='result' then print('VOICE_SIMULATED '..mode) end
+    if mode~=previous then print('VOICE_SIMULATED '..mode) end
     if mode=='result' then return mode,'请规划一条 20 公里的路线。' end
     return mode
 end

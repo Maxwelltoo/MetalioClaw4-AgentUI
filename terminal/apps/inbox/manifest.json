@@ -1,1 +1,1 @@
-{"id":"io.metalio.inbox","version":"0.5.0","name":"会话","entry":"main.lua","capabilities":["agent.inbox"]}
+{"id":"io.metalio.inbox","version":"0.6.0","name":"会话","entry":"main.lua","capabilities":["agent.inbox"]}

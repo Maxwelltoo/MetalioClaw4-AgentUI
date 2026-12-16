@@ -18,6 +18,9 @@ for i=1,8 do
  p:set_style({bg_color=c.raised,radius=16,text_color=c.muted,icon=true}) bubbles[i]=p
  lines[i]=lv.label(chat,{x=0,y=0,w=640,h=1,text=''})
 end
+local drafts,wake,ref={},false
+local preview=lv.label(chat,{x=760,y=0,w=630,h=1,text=''})
+preview:set_style({text_color=c.accent})
 local pos,origin,d=-1
 local lastY=0
 local function flow(height)
@@ -52,6 +55,10 @@ local function flow(height)
    h=h+(n<54 and 54 or n)+24
   end
  end
+ local draft=drafts[ref]
+ if height==434 and draft and #draft>0 and first+#d.blocks>=d.total then
+  preview:set_text('草稿  '..draft) preview:set_pos(2,h) preview:set_size(630,'auto')
+ else preview:set_pos(760,0) preview:set_size(1,1) end
  if follow then chat:scroll_to_bottom()
  elseif relative and offsets[anchor] then chat:scroll_to(offsets[anchor]+relative) end
  origin=first lastY=chat:scroll_y()
@@ -79,9 +86,9 @@ for i=1,4 do
  marks[i]=label(760,0,110,44,c.muted)
  marks[i]:set_style({font='small'})
 end
-local page,ref,confirm=0
+local knob=label(760,0,36,36,c.text)
+local page,confirm=0
 local composing=false
-local drafts={}
 local batch,part,sendop
 local function nextpart()
  return 'part '..ref..' '..sendop..' '..(part-1)..' '..(part==#batch and 1 or 0)..' '..batch[part]
@@ -90,14 +97,22 @@ local problem,retry,uncertain,reopen
 local names={idle='在线',running='生成中',waiting='等待授权',end_turn='@check',cancelled='已取消',interrupted='已中断',cancelling='取消中'}
 local render,fetch
 local voice,result,notice='idle'
-local hints={idle='输入消息',armed='等待唤醒',recording='录音中 · 最长 15 秒',captured='等待确认',waiting='等待云端',playing='正在朗读',result='转写待追加'}
+local hints={idle='输入消息',armed='你好小智',recording='录音中 · 最长 15 秒',captured='等待确认',waiting='等待云端',playing='正在朗读',result='转写待追加'}
 local function audio(action)
  local v,text=t.voice(action,ref)
  if not hints[v] then
+  if action=='arm' then wake=false end
   notice='语音不可用' voice='idle' result=nil t.voice('cancel')
  else
-  notice=nil voice=v result=text
-  if text and composing and field:get_text()=='' then
+  if action~='arm' then notice=nil end
+  voice=v result=text
+  if text and not composing then
+   local merged=(drafts[ref] or '')..text
+   if t.fits(merged) then
+    drafts[ref]=merged t.voice('cancel') voice='idle' result=nil notice='草稿待发送'
+    origin=nil pos=-1
+   else notice='草稿过长，请编辑' end
+  elseif text and composing and field:get_text()=='' then
    field:focus(false) field:set_text(text) field:focus(true)
    t.voice('cancel') voice='idle' result=nil notice='转写完成'
   end
@@ -114,14 +129,13 @@ local function fold()
  drafts[ref]=field:get_text() resetdraft() render()
 end
 local function compose()
- if voice=='playing' then audio('cancel') end
+ if voice=='playing' or voice=='armed' then audio('cancel') end
  field:set_text(drafts[ref] or '') composing=true render() field:focus(true)
 end
 local tick=0
 local function act(cmd)
  tick=0
  audio(cmd)
- if cmd=='finish' and voice=='waiting' and not composing then compose() return end
  render()
  if composing and (voice=='waiting' or voice=='idle') then field:focus(true) end
 end
@@ -135,11 +149,11 @@ local function editor()
  flow(124) field:set_pos(130,284)
  key(1,34,292,82,84,'@down',fold)
  if voice=='idle' then
-  top(3,430,112,'清空',function() field:focus(false) field:set_text('') field:focus(true) end)
+  top(3,430,112,'@trash',function() field:focus(false) field:set_text('') field:focus(true) end)
   top(4,554,132,'@mic',function() field:focus(false) act('record') end)
   key(2,606,292,80,84,'@send',send,c.accent)
  else
-  top(3,526,160,'取消语音',function() act('cancel') end)
+  top(3,526,160,'@cancel',function() act('cancel') end)
   if result then
    key(4,606,292,80,84,'@plus',function()
     local text=field:get_text()..result
@@ -157,7 +171,7 @@ local function status(l,x,y,v)
 end
 local function overview()
  title:set_text('会话') state:set_text('')
- if #d.rows==0 then body:set_text('暂无会话，点下方新建。') end
+ if #d.rows==0 then body:set_text('暂无会话，点下方加号新建。') end
  for i,r in ipairs(d.rows) do
   local y=150+(i-1)*108
   key(i,34,y,530,94,(r.title or '新会话')..' ',function() ref=r.ref d=nil read(-1) end)
@@ -166,7 +180,7 @@ local function overview()
  foot(5,34,84,'@back',t.exit)
  if page>0 then foot(6,132,96,'@prev',function() list(page-1) end) end
  if d.more then foot(8,242,96,'@next',function() list(page+1) end) end
- foot(7,352,334,'新建会话',function() fetch('create '..d.op) end,c.accent)
+ foot(7,352,334,'@plus',function() fetch('create '..d.op) end,c.accent)
 end
 local function latest()
  local show=chat:scroll_remaining()>36 or origin+#d.blocks<d.total
@@ -178,17 +192,20 @@ local function latest()
  elseif not show and actions[8] then buttons[8]:set_pos(760,0) actions[8]=nil end
 end
 local function detail()
- local active=voice~='idle'
- local recording=voice=='recording' or voice=='captured' or voice=='armed'
  local running=d.state=='running' or d.state=='cancelling'
+ if d.token or running then
+  if voice~='idle' then audio('cancel') end
+ elseif wake and not composing and voice=='idle' then audio('arm') end
+ local active=voice~='idle' and voice~='armed'
+ local recording=voice=='recording' or voice=='captured'
  t.ring(d.token and 'waiting' or recording and 'recording' or (running or voice=='waiting' or voice=='playing') and 'working' or notice=='语音不可用' and 'error' or 'idle')
- if notice or active or composing then state:set_text(notice or hints[voice]) else status(state,130,84,d.state) end
+ if notice or active or composing or voice=='armed' then state:set_text(notice or (voice=='armed' and '说「你好小智」' or hints[voice])) else status(state,130,84,d.state) end
  if composing and not recording then editor() return end
  if recording then
   field:set_pos(760,284) flow(342)
-  body:set_pos(34,518) body:set_text(voice=='armed' and '说「你好小智」开始录音' or '仅本机暂存，确认后上传')
-  foot(3,34,190,'取消',function() act('cancel') end)
-  if voice~='armed' then foot(4,238,448,'上传并转写',function() act('finish') end,c.accent) end
+  body:set_pos(34,518) body:set_text('仅本机暂存，确认后上传转写')
+  foot(3,34,84,'@cancel',function() act('cancel') end)
+  foot(4,132,554,'@upload',function() act('finish') end,c.accent)
   return
  end
  local function back() list(page) end
@@ -203,20 +220,30 @@ local function detail()
  end
  flow(434)
  latest()
- if voice=='playing' or voice=='waiting' then
-  top(3,602,84,'@stop',function() act('cancel') end,c.warning)
- elseif d.state=='end_turn' then top(3,602,84,'@play',function() act('speak') end) end
- if not running and not active then top(6,438,148,'唤醒',function() act('arm') end) end
- if running then
-  if d.state=='running' then foot(2,132,554,'停止生成',function() fetch('cancel '..ref) end,c.warning) end
- else
-  local draft=drafts[ref]
-  foot(7,132,456,draft and #draft>0 and '继续编辑草稿' or '输入消息',compose)
-  if draft and #draft>0 then foot(2,602,84,'@send',send,c.accent)
-  elseif not active then foot(2,602,84,'@mic',function() act('record') end,c.accent) end
+ if active then
+  top(3,602,84,voice=='playing' and '@stop' or '@cancel',function() act('cancel') end,c.warning)
+  if result then foot(7,602,84,'@keyboard',compose) end
+  return
  end
+ if running then
+  if d.state=='running' then foot(2,132,554,'@stop',function() fetch('cancel '..ref) end,c.warning) end
+  return
+ end
+ if d.state=='end_turn' then top(3,602,84,'@speaker',function() audio('cancel') act('speak') end) end
+ top(6,440,146,wake and '@wake' or '@wakeoff',function()
+  wake=not wake act('cancel')
+ end,wake and c.green)
+ buttons[6]:set_style({radius=34})
+ knob:set_style({radius=18,bg_opa=255,bg_color=wake and c.ink or c.muted})
+ knob:set_pos(wake and 538 or 452,88)
+ local draft=drafts[ref]
+ local ready=draft and #draft>0
+ foot(7,602,84,'@keyboard',compose)
+ foot(2,132,ready and 356 or 456,'@mic',function() act('record') end,c.accent)
+ if ready then foot(1,502,84,'@send',send,c.green) end
 end
 render=function()
+ knob:set_pos(760,0) buttons[6]:set_style({radius=14})
  for _,m in ipairs(marks) do m:set_pos(760,0) end
  state:set_style({icon=false,font='small',text_color=c.muted}) state:set_pos(165,94)
  buttons[8]:set_style({radius=14})
@@ -228,9 +255,9 @@ render=function()
   body:set_text(uncertain and '提交未确认。重试会沿用原编号，也可以返回会话核对。' or '请检查 NAS 连接。'..'\n'..problem)
   foot(5,34,84,'@back',function() batch=nil resetdraft() list(page) end)
   if batch then
-   foot(6,132,198,'编辑草稿',function() batch=nil resetdraft() reopen=true origin=nil read(-1) end)
+   foot(6,132,198,'@edit',function() batch=nil resetdraft() reopen=true origin=nil read(-1) end)
   end
-  foot(7,344,184,'重试',function() fetch(retry) end,c.accent) foot(8,542,144,'退出',t.exit)
+  foot(7,344,184,'@retry',function() fetch(retry) end,c.accent) foot(8,542,144,'@cancel',t.exit)
  elseif not d then state:set_text('正在读取')
  elseif ref then detail() else overview() end
 end
@@ -246,7 +273,9 @@ fetch=function(cmd)
    local action=queued queued=nil
    if not (v and v.token) then action() return end
   end
+  if not cmd and voice=='recording' then return end
   if not v then
+   if voice=='armed' then audio('cancel') end
    if batch then part=1 cmd=nextpart() end
    retry=cmd uncertain=cmd~=nil confirm=nil problem=e or '暂不可用' render() return
   end
@@ -276,11 +305,17 @@ s:load()
 fetch()
 t.every(150,function()
  tick=(tick+1)%7
- if voice~='idle' and tick==0 then
-  local prior=voice audio('poll')
-  if prior~=voice then render() end
+ if voice=='idle' and tick==0 and wake and ref and d and not busy and not composing and not problem and not d.token and d.state~='running' and d.state~='cancelling' then
+  audio('arm') if voice=='armed' then render() end
  end
- if busy or problem or voice~='idle' then return end
+ if voice~='idle' and (voice=='armed' or tick==0) then
+  local prior=voice audio('poll')
+  if prior~=voice then
+   if voice=='recording' then queued=nil end
+   if notice=='草稿待发送' and not busy then fetch() else render() end
+  end
+ end
+ if busy or problem or voice~='idle' and voice~='armed' then return end
  if composing then if not t.keyboard_visible() then fold() end return end
  if ref and d and origin and not d.token then
   latest()

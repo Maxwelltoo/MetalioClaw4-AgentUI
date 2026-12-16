@@ -107,11 +107,11 @@ try {
    }
    await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  }
- const path='../apps/inbox/main.lua';
+ const path='../apps/inbox/main.lua', inboxScript=readFileSync(path);
  await page.evaluate(({bytes,host})=>{
    espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
    window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
- },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
+ },{bytes:Array.from(inboxScript),host:hostFor(path)});
  await wait('INBOX_SIMULATED list');await capture('sessions');
  await click(300,200);await wait('INBOX_SIMULATED window');await capture('chat');
  // Synchronize history checks with completed polling cycles.
@@ -190,14 +190,57 @@ try {
  assert.equal(await floating(),false,'latest button must disappear at bottom');
  assert.equal(sha(await chatPixels()),initialChat,'latest must restore the tail');
  await nextReply('window');
- await click(644,654);await wait('RING_SIMULATED recording');await capture('recording');
- await click(462,654);await wait('VOICE_SIMULATED waiting');await capture('transcribing');
- await wait('VOICE_SIMULATED result');await capture('transcript');
- await click(644,334);await wait('INBOX_SIMULATED part');await capture('sending');
+ // Each action must produce a fresh event, including repeated state changes.
+ const log=()=>page.inputValue('#log');
+ const events=async()=>Array.from((await log()).matchAll(/VOICE_SIMULATED (\w+)/g),m=>m[1]);
+ async function tapUntil(x,y,marker) {
+   const before=(await log()).split(marker).length;
+   await click(x,y);
+   await page.waitForFunction(({marker,before})=>document.querySelector('#log').value.split(marker).length>before,{marker,before},{timeout:6000});
+   // The voice callback logs before LVGL has laid out the new controls.
+   await page.waitForTimeout(180);
+ }
+ const voiceTap=(x,y,mode)=>tapUntil(x,y,'VOICE_SIMULATED '+mode);
+ const inboxTap=(x,y,cmd)=>tapUntil(x,y,'INBOX_SIMULATED '+cmd);
+ const keyboardPixels=()=>canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(0,410,720,186).data).join(','));
+ await voiceTap(644,105,'playing');await capture('playback');
+ await voiceTap(644,105,'idle');
+ await voiceTap(544,105,'armed');await capture('armed');
+ assert.equal(sha(await chatPixels()),initialChat,'wake switch must keep the conversation visible');
+ await wait('WAKE_WORD_SIMULATED');await wait('VOICE_SIMULATED recording');await capture('wakeRecording');
+ await voiceTap(74,654,'armed');await capture('rearmed');
+ assert.equal(sha(await chatPixels()),initialChat,'cancelling must restore the chat');
+ await voiceTap(544,105,'idle');await capture('disarmed');
+ assert.deepEqual((await events()).slice(-5),['armed','recording','idle','armed','idle']);
+ await voiceTap(544,105,'armed');await inboxTap(74,654,'list');
+ assert.equal((await events()).at(-1),'idle','leaving chat must stop listening');
+ await inboxTap(300,200,'window');await capture('reopened');
+ assert.equal((await events()).at(-1),'armed','wake preference should survive list navigation');
+ await voiceTap(544,105,'idle');await capture('wakeDisabled');
+ const beforeKeyboard=sha(await keyboardPixels());
+ await click(644,654);await capture('keyboard');
+ assert.notEqual(sha(await keyboardPixels()),beforeKeyboard,'keyboard entry');
+ await click(74,334);await capture('folded');
+ assert.equal(sha(await keyboardPixels()),beforeKeyboard,'closing keyboard restores the conversation');
+ async function dictate(suffix) {
+   const count=(await log()).split('VOICE_SIMULATED result').length;
+   await voiceTap(360,654,'recording');await capture('recording'+suffix);
+   await voiceTap(450,654,'waiting');await capture('transcribing'+suffix);
+   await page.waitForFunction(count=>document.querySelector('#log').value.split('VOICE_SIMULATED result').length>count,count,{timeout:6000});
+   await nextReply('window'); // Preview is laid out after the tail refresh.
+   await capture('transcript'+suffix);
+ }
+ await dictate('');
+ assert.ok(!(await log()).includes('INBOX_SIMULATED part'),'transcription must not auto-send');
+ await inboxTap(544,654,'part');await capture('sending');
+ await inboxTap(392,654,'cancel');await capture('cancelled');
  await nextReply('window');
- await click(392,654);await wait('INBOX_SIMULATED cancel');await capture('cancelled');
- await nextReply('window');
- await click(74,650);await nextReply('list');
+ await dictate('Edit');
+ await click(644,654);await capture('editDraft');
+ await inboxTap(644,334,'part');await capture('sendingEdited');
+ await inboxTap(392,654,'cancel');
+ assert.equal((await log()).split('WAKE_WORD_SIMULATED').length-1,1);
+ await inboxTap(74,650,'list');
  await nextReply('list');
  await click(300,300);await wait('RING_SIMULATED waiting');await capture('permission');
  await nextReply('window');
@@ -206,7 +249,7 @@ try {
  await click(74,650);await nextReply('list');
  await nextReply('list');
  await click(74,650);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
- assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),inboxSha256:sha(readFileSync(path)),history:{total,size,first,restored:tail},frames,runs};
+ assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),inboxSha256:sha(inboxScript),history:{total,size,first,restored:tail},voice:await events(),frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
 } catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}
 finally{await browser?.close();server.close();}

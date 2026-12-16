@@ -377,6 +377,22 @@ int main(int argc, char **argv) {
             press_key(root,3);CHECK(!strcmp(speech_state,"idle"));
             press_key(root,2);CHECK(!strcmp(speech_state,"recording") && ring_mode==2);
             press_key(root,3);CHECK(!editing && ring_mode==0);
+            press_key(root,6);CHECK(!strcmp(speech_state,"armed") && !editing && ring_mode==0);
+            CHECK(lv_obj_get_height(chat)==434);
+            speech_state="recording"; // wake-word detector transitioned on the UI thread
+            lv_tick_inc(155);lv_timer_handler();
+            CHECK(ring_mode==2 && !editing);
+            press_key(root,3);CHECK(!strcmp(speech_state,"armed"));
+            press_key(root,2);press_key(root,4);
+            CHECK(!editing && !strcmp(speech_state,"waiting"));
+            for(int i=0;i<9;i++){lv_tick_inc(155);lv_timer_handler();}
+            CHECK(!editing && !strcmp(speech_state,"armed") && !parts);
+            press_key(root,7);CHECK(editing && !strcmp(speech_state,"idle"));
+            CHECK(!strcmp(lv_textarea_get_text(editing),"转写"));
+            press_key(root,1);CHECK(!strcmp(speech_state,"armed"));
+            press_key(root,5);CHECK(!strcmp(speech_state,"idle"));
+            press_key(root,1);CHECK(!strcmp(speech_state,"armed"));
+            press_key(root,6);CHECK(!strcmp(speech_state,"idle"));
             press_key(root,7);CHECK(editing);
             char long_message[101];memset(long_message,'m',100);long_message[100]=0;
             lv_textarea_set_text(editing,long_message);
