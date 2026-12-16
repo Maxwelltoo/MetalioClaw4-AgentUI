@@ -133,7 +133,7 @@ static void button_caption(widget_t *w, const char *text)
 {
     /* The board's FontAwesome subset and LVGL have different arrow codepoints. */
     static const struct { const char *name, *board, *symbol, *fallback; uint32_t code, alt; } icons[] = {
-        {"@back", "\xef\x84\x84", LV_SYMBOL_LEFT, "<", 0xf104, 0xf053},
+        {"@back", "\xef\x81\xa0", LV_SYMBOL_LEFT, "<", 0xf060, 0xf053},
         {"@mic", "\xef\x84\xb0", LV_SYMBOL_AUDIO, "听写", 0xf130, 0xf001},
         {"@send", "\xef\x81\xa2", LV_SYMBOL_UP, "发送", 0xf062, 0xf077},
         {"@list", LV_SYMBOL_LIST, LV_SYMBOL_LIST, "列表", 0xf00b, 0xf00b},

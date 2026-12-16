@@ -74,7 +74,12 @@ class AppDrawer {
     void Button(int id,int x,int y,int w,int h,const char* title,const catalog::Entry* item=nullptr) {
         const auto& c=Theme::Get().colors();
         auto* b=lv_button_create(page_);
-        StyleButton(b);
+        if (id==9) {
+            lv_obj_set_style_radius(b,14,0);
+            lv_obj_set_style_shadow_width(b,0,0);
+            lv_obj_set_style_bg_opa(b,LV_OPA_COVER,0);
+            lv_obj_set_style_bg_opa(b,LV_OPA_70,LV_STATE_PRESSED);
+        } else StyleButton(b);
         lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);
         lv_obj_set_style_pad_all(b,0,0);
         lv_obj_set_style_bg_color(b,lv_color_hex(item?c.surface:c.raised),0);
@@ -88,7 +93,13 @@ class AppDrawer {
             self->selection_=static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
         },LV_EVENT_CLICKED,this);
         if (item && !Icon(b,*item)) Label(b,23,w,FONT_AWESOME_STAR,c.accent,fonts::IconLarge());
-        Label(b,item?82:22,w,title,c.text,id==9?fonts::IconLarge():fonts::Medium());
+        if (id==9) {
+            auto* label=lv_label_create(b);
+            lv_obj_set_style_text_font(label,fonts::IconLarge(),0);
+            lv_obj_set_style_text_color(label,lv_color_hex(c.text),0);
+            lv_label_set_text(label,title);
+            lv_obj_center(label);
+        } else Label(b,item?82:22,w,title,c.text,fonts::Medium());
     }
     void Row(int n,const catalog::Entry* item) {
         char size[24]{},date[20]="未知";
