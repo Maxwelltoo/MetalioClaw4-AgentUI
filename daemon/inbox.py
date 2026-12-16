@@ -93,7 +93,7 @@ async def handle(c,reader,writer):
         if struct.unpack('3i',peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=os.getuid(): return
         line=await asyncio.wait_for(reader.readuntil(b'\n'),2)
         obj=await route(c,line[:-1].decode())
-        writer.write(json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()+b'\n')
+        writer.write(conversation.wire_json(obj)+b'\n')
         await writer.drain()
     except Exception:
         writer.write(b'\n')

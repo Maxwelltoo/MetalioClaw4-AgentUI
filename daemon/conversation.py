@@ -88,17 +88,28 @@ def token(value):
     return 'device:'+value
 
 
+def tool_summary(body):
+    # ACP stores title + status. Never copy command arguments or tool output into the bubble.
+    title,sep,status=body.rpartition(' · ')
+    if not sep: title=body
+    title=' '.join(title.split())
+    name=re.match(r'[\w.-]{1,32}(?=$|[ (:/])',title)
+    label=name[0] if name else '工具'
+    state={'pending':'等待中','in_progress':'进行中','failed':'失败','cancelled':'已取消'}.get(status)
+    return f'{label} {state}' if state else label
+
+
 def blocks(c,ref):
     # The client measures glyphs. Split only at transport boundaries and preserve hard breaks.
-    labels={'user':'我','agent':'助手','tool':'工具','plan':'进度','error':'错误','notice':'提示'}
+    roles={'user','agent','tool','plan','error','notice'}
     result=[];chunk='';last=None;used=0;breaks=0
     for kind,body in c.db.execute('SELECT kind,body FROM events WHERE ref=? ORDER BY seq',(ref,)):
-        if kind not in labels: continue
+        if kind not in roles: continue
         if kind=='notice': body='模型使用默认能力配置'
+        if kind=='tool': body=tool_summary(body)
         if kind!='agent' or last!='agent':
             if chunk: result.append((last,chunk.removesuffix('\n')))
             chunk='';used=breaks=0
-            body=labels[kind]+'  /  '+body
         last=kind
         for ch in body:
             if ch=='\r': continue
@@ -115,7 +126,12 @@ def blocks(c,ref):
     return result or [('empty','开始一段新对话')]
 
 
-def window(c,ref,start):
+def wire_json(obj):
+    return json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()
+
+
+def window(c,ref,start,count=4):
+    if start < -1 or not 1 <= count <= 8: raise ValueError('window bounds')
     row=c.session(ref)
     # Keep one bounded projection per recently opened conversation, skip idle rescans.
     seq=c.db.execute('SELECT max(seq) FROM events WHERE ref=?',(ref,)).fetchone()[0]
@@ -126,16 +142,27 @@ def window(c,ref,start):
         history=blocks(c,ref)
         if len(c.windows)>=4: c.windows.pop(next(iter(c.windows)))
         if len(history)<=512: c.windows[ref]=(seq,history)
-    first=max(0,len(history)-4) if start<0 else min(start,len(history)-1)
+    first=len(history) if start==-1 else min(start,len(history)-1)
     result=dict(ref=ref,first=first,total=len(history),blocks=[],roles=[],state=row['state'],op=secrets.token_hex(8))
     if ref in c.permissions:
         req=c.permissions[ref]
         result.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64)
-    for role,block in history[first:first+4]:
-        result['roles'].append(role)
-        result['blocks'].append(block)
-        if len(json.dumps(result,ensure_ascii=False).encode())>3050:
-            result['blocks'].pop();result['roles'].pop();break
+    # Grow backwards at the tail, so shrinking for bytes never drops the latest reply.
+    candidates=(reversed(history[max(0,first-count):first]) if start==-1
+                else history[first:first+count])
+    used=0
+    for role,block in candidates:
+        used+=len(wire_json(block))-2
+        if used>2200: break
+        index=0 if start==-1 else len(result['blocks'])
+        result['roles'].insert(index,role)
+        result['blocks'].insert(index,block)
+        if start==-1: result['first']-=1
+        if len(wire_json(result))>3072:
+            result['roles'].pop(index);result['blocks'].pop(index)
+            if start==-1: result['first']+=1
+            break
+    if not result['blocks']: raise ValueError('window envelope')
     return result
 
 
@@ -167,8 +194,9 @@ def fragment(c,line):
 async def command(c,line):
     if line.startswith('part '): return fragment(c,line)
     if line.startswith('window '):
-        _,ref,start=line.split(' ')
-        return window(c,ref,int(start))
+        _,ref,start,*size=line.split(' ')
+        if len(size)>1: raise ValueError('window size')
+        return window(c,ref,int(start),int(size[0]) if size else 4)
     args=line.split(' ',3)
     if args[0]=='create' and len(args)==2:
         op=token(args[1])

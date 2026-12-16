@@ -149,8 +149,11 @@ class Client:
         elif kind in ('tool_call','tool_call_update'):
             tag='tool:'+u['toolCallId']
             old=self.db.execute('SELECT body FROM events WHERE ref=? AND tag=?',(ref,tag)).fetchone()
-            title=u.get('title') or (old[0].split(' · ')[0] if old else 'Tool')
-            self.event(ref,'tool',title[:120]+' · '+u.get('status','pending'),tag)
+            # Partial updates may omit either title or status. toolCallId is opaque.
+            prior,_,state=old[0].rpartition(' · ') if old else ('','','')
+            title=u.get('title') or prior or u.get('kind') or '工具'
+            status=u.get('status') or state or 'pending'
+            self.event(ref,'tool',title[:120]+' · '+status,tag)
         elif kind=='plan':
             self.event(ref,'plan',' '.join(e['content'] for e in u['entries'] if e['status']=='in_progress') or '—','plan')
 

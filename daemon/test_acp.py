@@ -133,7 +133,7 @@ class ACP(unittest.IsolatedAsyncioTestCase):
         text='Please keep the keyboard and these words together. 你好吗？'
         for ch in text: c.event(ref,'agent',ch)
         result=await route(c,'window '+ref+' -1')
-        self.assertEqual(result['blocks'],['助手  /  '+text])
+        self.assertEqual(result['blocks'],[text])
         c.event(ref,'agent','测试🌐'*300+'End')
         result=await route(c,'window '+ref+' -1')
         self.assertTrue(result['blocks'][-1].endswith('End'))
@@ -149,14 +149,68 @@ class ACP(unittest.IsolatedAsyncioTestCase):
             c.event(ref,who,text)
         first=await window(0); tail=await window(-1)
         self.assertEqual(first['roles'],['user','agent','user','tool'])
-        self.assertEqual(first['blocks'][1],'助手  /  答复')
+        self.assertEqual(first['blocks'][1],'答复')
         self.assertEqual(first['blocks'][2:4],tail['blocks'][:2])
         self.assertEqual(tail['roles'],['user','tool','agent','error'])
         c.event(ref,'user','测'*400)
         result=await window(-1);pack(result)
         self.assertEqual(result['roles'],['error','user','user','user'])
-        self.assertEqual(''.join(result['blocks'][1:]),'我  /  '+'测'*400)
+        self.assertEqual(''.join(result['blocks'][1:]),'测'*400)
         self.assertEqual((await window(0))['blocks'], first['blocks'])
+
+    async def test_window_size(self):
+        c=self.c; ref=await c.new()
+        for i in range(11): c.event(ref,'user',str(i))
+        for pos,extra,first,n in [(-1,'',7,4),(-1,' 8',3,8),(1,' 8',1,8),(10,' 8',10,1)]:
+            obj=await route(c,f'window {ref} {pos}{extra}')
+            self.assertEqual((obj['first'],obj['total']),(first,11))
+            self.assertEqual(obj['roles'],['user']*n)
+            self.assertEqual(obj['blocks'],[str(i) for i in range(first,first+n)])
+        for args in ('-2 8','0 9','0 0','0 8 1'):
+            with self.assertRaises(ValueError): await route(c,f'window {ref} {args}')
+
+    async def test_tool_partial(self):
+        c=self.c;ref=await c.new();sid=c.session(ref)['sid']
+        c.tasks[ref]=None
+        try:
+            def update(kind,**kw):
+                c.receive(dict(method='session/update',params=dict(sessionId=sid,
+                    update=dict(sessionUpdate=kind,toolCallId='opaque',**kw))))
+            update('tool_call',title='demo_tool (args)',status='in_progress')
+            prior=await route(c,f'window {ref} -1 8')
+            self.assertEqual(prior['blocks'],['demo_tool 进行中'])
+            update('tool_call_update',status='completed')
+            update('tool_call_update',content=[])
+            obj=await route(c,f'window {ref} -1 8')
+            self.assertEqual(obj['roles'],['tool'])
+            self.assertEqual(obj['blocks'],['demo_tool'])
+        finally: c.tasks.pop(ref)
+
+    async def test_window_socket(self):
+        import json
+        from functools import partial
+        from unittest.mock import patch
+        from inbox import handle
+        from sources import pack
+        c=self.c;ref=await c.new()
+        # Four escaped 480-byte chunks plus a shorter tail cross the old 2 KiB boundary.
+        bodies=[str(i)*480 for i in range(5)]+['"'*240,'末'*90]
+        for text in bodies: c.event(ref,'user',text)
+        path=self.tmp.name+'/inbox.sock'
+        server=await asyncio.start_unix_server(partial(handle,c),path)
+        async with server, asyncio.timeout(5):
+            with patch('inbox.address',return_value=path),patch.dict(c.permissions,
+                    {ref:dict(title='🌐'*120,token='a'*16,opts={'allow_once':'yes'})}):
+                for pos in (0,-1):
+                    status,raw=await asyncio.to_thread(device,f'window {ref} {pos} 8'.encode())
+                    self.assertEqual(status,0)
+                    self.assertGreater(len(raw),2048);self.assertLessEqual(len(raw),3072)
+                    obj=json.loads(raw);self.assertEqual(pack(obj),raw)
+                    self.assertFalse(obj['allow'])
+                    expected=bodies[:4] if pos==0 else bodies[-5:]
+                    self.assertEqual(obj['blocks'],expected)
+                    self.assertEqual(obj['first'],0 if pos==0 else 2)
+                    self.assertEqual(obj['roles'],['user']*len(expected))
 
     async def test_long_pages(self):
         from sources import pack
