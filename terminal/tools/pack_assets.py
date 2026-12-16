@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import struct
 
-MAX_SCRIPT = 12288
+MAX_SCRIPT = 16376 - 104
 MAX_ASSETS = 12288
 MAX_PACKAGE = 16376
 

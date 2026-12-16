@@ -359,7 +359,7 @@ int main(int argc, char **argv) {
             press_key(root,4);
             CHECK(editing && ring_mode==1 && !strcmp(speech_state,"waiting"));
             lv_textarea_set_text(editing,"手写");
-            lv_tick_inc(1010);lv_timer_handler();
+            for(int i=0;i<7;i++){lv_tick_inc(155);lv_timer_handler();}
             CHECK(!strcmp(speech_state,"result"));
             CHECK(!strcmp(lv_textarea_get_text(editing),"手写"));
             press_key(root,4);

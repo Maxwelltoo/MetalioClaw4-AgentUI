@@ -26,6 +26,8 @@ class Assets(unittest.TestCase):
         for invalid in (b'', b'x\0y', lua+b'-', b'\xff'):
             with self.assertRaises(ValueError): body(self.app,invalid)
         self.image('sun')
+        with self.assertRaises(ValueError): body(self.app,lua)
+        lua = lua[:MAX_PACKAGE-104-1-len(pack_assets(self.app))]
         packet = body(self.app,lua)
         self.assertLessEqual(len(packet)+104,MAX_PACKAGE)
         self.assertTrue(packet.startswith(lua+b'\x00MA2\x01'))

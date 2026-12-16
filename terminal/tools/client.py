@@ -55,7 +55,7 @@ class Client:
         self.boot=None
 
     def call(self,op,body=b'',x=0,y=0, *,fail=False,truncate=False,wrong_key=False):
-        if len(body)>(12392 if op=='install' else 12288): raise ValueError('12 KiB limit')
+        if len(body)>(16376 if op=='install' else 12288): raise ValueError('12 KiB limit')
         start=time.monotonic()
         with socket.create_connection((self.ip,8792),timeout=10) as sock:
             nonce=exact(sock,11)

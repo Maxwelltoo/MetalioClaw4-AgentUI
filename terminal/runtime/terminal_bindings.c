@@ -203,7 +203,7 @@ static int every(lua_State *L)
 {
     lua_Integer ms = luaL_checkinteger(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (ms < 1000 || ms > 60000 || app.interval) return reject(L, "invalid timer");
+    if (ms < (app.host.inbox ? 150 : 1000) || ms > 60000 || app.interval) return reject(L, "invalid timer");
     lua_pushvalue(L, 2);
     app.periodic = luaL_ref(L, LUA_REGISTRYINDEX);
     app.last_tick = lv_tick_get();

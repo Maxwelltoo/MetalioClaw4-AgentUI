@@ -10,7 +10,7 @@ struct Entry {
     char id[48];
     char name[40];
     char version[16];
-    char script[12289];
+    char script[kLimit-104+1];
     uint8_t assets[APP_ASSET_LIMIT];
     size_t assets_size;
     size_t package_bytes;  // Original wire/NVS blob, including the 104-byte header.
