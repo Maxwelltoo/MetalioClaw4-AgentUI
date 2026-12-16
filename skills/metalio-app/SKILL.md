@@ -7,6 +7,19 @@ description: Build or review an offline-capable Lua dashboard for a 720x720 Meta
 
 在仓库根目录工作。每个应用只改 `terminal/apps/<slug>/`，slug 为小写英文及连字符。遵循 `terminal/apps/nas-monitor/main.lua` 已有的布局 API，但新数据源使用本文的 `data.<slug>` 结构化请求。先核实数据源和实际宿主能力，再设计布局。向集成人报告文档与运行时差异，禁止为单个应用修改固件、共享测试或框架。
 
+## 默认采用图标按钮
+
+小屏上优先保留正文和操作空间。通用动作使用宿主图标，同一动作在各应用保持相同图形、位置和触觉反馈。页面只保留一个返回入口，底部左侧 `@back`，中间突出主动作，右侧放辅助动作。开关同时用滑块位置、图形或配色表达状态，不能只靠颜色。状态提示与按钮分开，避免用斜线拼接信息。
+
+| 用途 | 统一图标 |
+| --- | --- |
+| 导航 | `@back` 返回、`@prev` 上一项、`@next` 下一项、`@latest` 回到最新、`@down` 收起、`@list` 列表 |
+| 输入 | `@mic` 录音、`@keyboard` 键盘、`@wake` 开启唤醒、`@wakeoff` 关闭唤醒、`@upload` 上传、`@send` 发送 |
+| 媒体 | `@speaker` 朗读、`@play` 播放、`@stop` 停止 |
+| 操作与状态 | `@plus` 新建或追加、`@edit` 编辑、`@trash` 清空、`@cancel` 取消、`@retry` 刷新或重试、`@check` 完成、`@tool` 工具 |
+
+标题、日期、会话名称等内容可以直接点选。授权、不可逆操作和容易混淆的选项保留明确的短文字。涉及上传的动作要在旁边交代数据去向。不要用猜不出含义的图形代替必要说明。模拟器和设备可能有字形差异，请在目标设备检查图标大小、点击区域、开关两态和控件复用后的恢复。
+
 ## 提交内容
 
 - `manifest.json` 至少含 `id` (`io.metalio.<slug>`)、`name`（简短中文名）、`version`、`entry` (`main.lua`)、`capabilities` (`["data.<slug>"]`)、`storage` (`{"package":"internal","data":"none"}`)，以及 `collector` (`{"ttl_s":300}`，允许 15..3600)。
