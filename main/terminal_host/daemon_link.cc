@@ -29,6 +29,8 @@ constexpr size_t kConfig = 36;
 constexpr int64_t kPoll = 15000000;
 const std::atomic<uint32_t>* station;
 TaskHandle_t worker;
+std::atomic<bool> paired{false}, failed{false};
+std::atomic<unsigned> last_reply{0};
 std::atomic<unsigned> revision{0}, subscription{0};
 struct Job {
     std::atomic<int> refs{2};
@@ -181,20 +183,26 @@ void Run(void*) {
     uint32_t last_ip = 0;
     for (;;) {
         auto r = revision.load();
-        if (loaded != r) { link.Load(); loaded = r; next = 0; sync.Reset(); }
+        if (loaded != r) {
+            link.Load(); loaded=r; next=0; sync.Reset();
+            last_reply=0; failed=false; paired=link.configured;
+        }
         auto sub = subscription.load();
         if (sub != previous) { previous = sub; next = 0; }
         Job* job = pending.exchange(nullptr);
         auto now = esp_timer_get_time();
         const uint32_t ip = station->load();
-        if (last_ip != ip) { sync.Reset(); next = 0; last_ip = ip; }
+        if (last_ip != ip) { sync.Reset(); next = 0; last_ip = ip; last_reply=0; failed=false; }
         bool online = link.configured && ip && !StandbyView::IsScreenOff();
         if (online && (job || now >= next)) {
             uint8_t op = job ? job->op : (sub & 1);
             static EXT_RAM_BSS_ATTR uint8_t reply[3077];
             const bool valid = Connection().Exchange(link, op, job, reply) && revision.load() == r;
-            if (valid) sync.connected = true;
-            else if (!job) sync.Reset();
+            if (valid) {
+                last_reply=1u+unsigned(esp_timer_get_time()/1000000);
+                failed=false; sync.connected=true;
+            } else if (!job) failed=true;
+            if (!valid && !job) sync.Reset();
             if (job) {
                 if (valid) Complete(*job, reply);
             } else {
@@ -269,6 +277,15 @@ void Release(void* handle) {
 }  // namespace
 #include "voice_control.inc"
 const terminal_remote_t remote{Subscribe, Begin, Poll, Release};
+LinkHealth ReadHealth() {
+    unsigned stamp=last_reply.load();
+    unsigned age=stamp ? 1u+unsigned(esp_timer_get_time()/1000000)-stamp : 0;
+    auto state=!paired.load() ? ServiceState::Unpaired :
+        (!station || !station->load()) ? ServiceState::NoNetwork :
+        failed.load() || age>=45 ? ServiceState::Offline :
+        !stamp ? ServiceState::Connecting : ServiceState::Online;
+    return {state,age,stamp!=0};
+}
 void StartLink(const std::atomic<uint32_t>* ip) {
     station = ip;
     xTaskCreateWithCaps(Run, "metalio_link", 8192, nullptr, 3, &worker, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

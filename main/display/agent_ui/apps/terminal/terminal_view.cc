@@ -359,15 +359,15 @@ void CheckExit(lv_timer_t*) {
         }
         int id=drawer.Take();
         if (id<0) {
-            if (drawer.Changed()) drawer.Show(owner);
+            drawer.Refresh(owner);
             return;
         }
+        if (drawer.Navigate(owner,id)) return;
         if (id==9) { Navigation::Get().Back(); return; }
         drawer.Focus(id);
         drawer.Hide();
         bool ok=false;
-        if (id==8) ok=Restore();
-        else {
+        {
             auto* entry=static_cast<catalog::Entry*>(heap_caps_malloc(sizeof(catalog::Entry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
             if (entry && catalog::Copy(id,*entry)) {
                 Script selected{entry->script,strlen(entry->script)};

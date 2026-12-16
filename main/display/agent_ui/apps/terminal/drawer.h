@@ -7,6 +7,9 @@
 #include "agent_ui/core/theme.h"
 #include <font_awesome.h>
 #include <cstdlib>
+#include <cstdio>
+#include <ctime>
+#include "terminal_host/daemon_link.h"
 
 namespace agent_ui {
 class AppDrawer {
@@ -15,16 +18,37 @@ class AppDrawer {
     int selection_ = -1;
     int focused_ = -1;
     bool active_ = false;
-    static void Label(lv_obj_t* parent, int y, int w, const char* text, uint32_t color,
-                      const lv_font_t* font, bool center=true) {
+    bool info_ = false;
+    lv_obj_t* status_ = nullptr;
+    uint32_t tick_ = 0;
+    void UpdateStatus() {
+        tick_=lv_tick_get();
+        const auto health=terminal::ReadHealth();
+        using State=terminal::ServiceState;
+        const char* text="连接中";
+        switch (health.state) {
+            case State::Unpaired: text="未配对"; break;
+            case State::NoNetwork: text="网络未连接"; break;
+            case State::Online: text="已连接"; break;
+            case State::Offline: text="服务离线"; break;
+            case State::Connecting: break;
+        }
+        const auto& c=Theme::Get().colors();
+        lv_obj_set_style_text_color(status_,lv_color_hex(health.state==State::Online?c.accent:c.warning),0);
+        if (health.seen) lv_label_set_text_fmt(status_,"Linux 服务   %s    上次认证 %u 秒前",text,health.age);
+        else lv_label_set_text_fmt(status_,"Linux 服务   %s",text);
+    }
+    static lv_obj_t* Label(lv_obj_t* parent, int y, int w, const char* text, uint32_t color,
+                      const lv_font_t* font, bool center=true,int x=34) {
         auto* l=lv_label_create(parent);
-        lv_obj_set_pos(l,center ? 0 : 34,y);
+        lv_obj_set_pos(l,center ? 0 : x,y);
         lv_obj_set_size(l,w,44);
         lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(l,center ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT,0);
         lv_obj_set_style_text_font(l,font,0);
         lv_obj_set_style_text_color(l,lv_color_hex(color),0);
         lv_label_set_text(l,text);
+        return l;
     }
     static bool Icon(lv_obj_t* button,const catalog::Entry& item) {
         app_icon_t icon{};
@@ -66,35 +90,68 @@ class AppDrawer {
         if (item && !Icon(b,*item)) Label(b,23,w,FONT_AWESOME_STAR,c.accent,fonts::IconLarge());
         Label(b,item?82:22,w,title,c.text,id==9?fonts::IconLarge():fonts::Medium());
     }
+    void Row(int n,const catalog::Entry* item) {
+        char size[24]{},date[20]="未知";
+        if (item) {
+            snprintf(size,sizeof(size),"%zu B",item->package_bytes);
+            time_t t=item->installed_at;
+            tm local{};
+            if (t && localtime_r(&t,&local)) strftime(date,sizeof(date),"%Y-%m-%d",&local);
+        }
+        const auto& c=Theme::Get().colors();
+        const auto color=item?c.text:c.muted;
+        int y=167+48*n;
+        Label(page_,y,164,item?item->name:"应用",color,fonts::Small(),false);
+        Label(page_,y,134,item?item->version:"版本",color,fonts::Small(),false,202);
+        Label(page_,y,146,item?size:"包大小",color,fonts::Small(),false,340);
+        Label(page_,y,205,item?date:"安装日期",color,fonts::Small(),false,490);
+    }
 public:
+    bool Navigate(lv_obj_t* parent,int id) {
+        if (id!=8 && !(info_ && id==9)) return false;
+        info_=id==8;
+        Show(parent);
+        return true;
+    }
+    void Refresh(lv_obj_t* parent) {
+        if (Changed()) Show(parent);
+        else if (status_ && lv_tick_elaps(tick_)>=1000) UpdateStatus();
+    }
     bool Visible() const { return page_!=nullptr; }
     bool Active() const { return active_; }
     bool Changed() const { return revision_!=catalog::Revision(); }
     int Take() { int id=selection_; selection_=-1; return id; }
     void Hide() { if (page_) lv_obj_delete(page_); page_=nullptr; }
-    void Reset() { page_=nullptr; selection_=-1; active_=false; }
+    void Reset() { info_=false; status_=nullptr; page_=nullptr; selection_=-1; active_=false; }
     void Show(lv_obj_t* parent,bool failed=false) {
         Hide();
+        status_=nullptr;
         selection_=-1;
         active_=true;
         revision_=catalog::Revision();
         page_=lv_obj_create(parent);
         StyleRoot(page_);
         const auto& c=Theme::Get().colors();
-        Label(page_,80,652,failed ? "应用启动失败，请更新" : "应用",failed ? c.warning:c.text,fonts::MediumBold(),false);
+        if (info_) {
+            Label(page_,72,652,"应用信息",c.text,fonts::MediumBold(),false);
+            status_=Label(page_,119,660,"",c.muted,fonts::Small(),false);
+            UpdateStatus();
+            Row(0,nullptr);
+        } else Label(page_,80,652,failed ? "应用启动失败，请更新" : "应用",failed ? c.warning:c.text,fonts::MediumBold(),false);
         auto* item=static_cast<catalog::Entry*>(heap_caps_malloc(sizeof(catalog::Entry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         int n=0;
         if (item) {
             for (int i=0;i<catalog::kSlots;++i) {
                 if (!catalog::Copy(i,*item)) continue;
-                Button(i,34+(n%3)*222,142+(n/3)*148,208,134,item->name,item);
+                if (info_) Row(n+1,item);
+                else Button(i,34+(n%3)*222,142+(n/3)*148,208,134,item->name,item);
                 ++n;
             }
             free(item);
         }
         if (!n) Label(page_,235,720,"还没有安装应用",c.muted,fonts::Medium());
         Button(9,34,612,84,84,FONT_AWESOME_ARROW_LEFT);
-        Button(8,132,612,554,84,"开发预览");
+        if (!info_) Button(8,132,612,554,84,"应用信息");
     }
     void Focus(int slot) { focused_=slot; }
 };
