@@ -77,7 +77,7 @@ try {
  await capture('tasks');
  assert.notEqual(frames.resources,frames.tasks);
  await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
- for(const slug of ['today','magpie','cards']) {
+ for(const slug of ['today','health','magpie','cards']) {
    const path=`../apps/${slug}/main.lua`;
    await page.evaluate(({bytes,host})=>{
      espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
@@ -89,7 +89,21 @@ try {
        await click(x,654);await capture(suffix);assert.notEqual(frames[slug],frames[suffix]);
      }
    } else {
-     await click(350,slug==='cards'?420:654);await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug);
+     if(slug==='today') {
+       // Compare content only. LVGL keeps the last focused tab highlighted.
+       const forecast=()=>canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(34,130,652,334).data).join(','));
+       const first=sha(await forecast());
+       const week=new Set([first]);
+       for(let i=1;i<7;i++) {
+         await click(78+i*94,523);
+         const name=`forecast${i+1}`;
+         await capture(name);week.add(sha(await forecast()));
+       }
+       assert.equal(week.size,7,'forecast tabs must select seven different days');
+       await click(78,523);await capture('forecast1');
+       assert.equal(sha(await forecast()),first,'return to first forecast');
+     }
+     await click(350,slug==='cards'?420:654);await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug,{timeout:5000});
    }
    await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  }
@@ -100,12 +114,28 @@ try {
  },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
  await wait('INBOX_SIMULATED list');await capture('sessions');
  await click(300,200);await wait('INBOX_SIMULATED window');await capture('chat');
- await click(644,104);await wait('RING_SIMULATED recording');await capture('recording');
+ // Polling locks navigation until the reply is dispatched. Click after the next window.
+ async function nextReply(command) {
+   const marker='INBOX_SIMULATED '+command;
+   const length=(await page.inputValue('#log')).split(marker).length;
+   await page.waitForFunction(({marker,length})=>document.querySelector('#log').value.split(marker).length>length,{marker,length},{timeout:4000});
+ }
+ await nextReply('window');
+ await click(644,654);await wait('RING_SIMULATED recording');await capture('recording');
  await click(462,654);await wait('VOICE_SIMULATED waiting');await capture('transcribing');
  await wait('VOICE_SIMULATED result');await capture('transcript');
  await click(644,334);await wait('INBOX_SIMULATED part');await capture('sending');
- await click(129,654);await wait('INBOX_SIMULATED cancel');await capture('cancelled');
- await click(74,650);await page.waitForFunction(()=>document.querySelector('#log').value.split('INBOX_SIMULATED list').length>=3);
+ await nextReply('window');
+ await click(392,654);await wait('INBOX_SIMULATED cancel');await capture('cancelled');
+ await nextReply('window');
+ await click(74,650);await nextReply('list');
+ await nextReply('list');
+ await click(300,300);await wait('RING_SIMULATED waiting');await capture('permission');
+ await nextReply('window');
+ await click(210,654);await wait('INBOX_SIMULATED cancel_permission');await capture('denied');
+ await nextReply('window');
+ await click(74,650);await nextReply('list');
+ await nextReply('list');
  await click(74,650);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
