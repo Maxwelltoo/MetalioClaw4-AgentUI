@@ -13,6 +13,8 @@ struct Entry {
     char script[12289];
     uint8_t assets[APP_ASSET_LIMIT];
     size_t assets_size;
+    size_t package_bytes;  // Original wire/NVS blob, including the 104-byte header.
+    int64_t installed_at;  // First install in UTC seconds; zero for legacy/unsynced installs.
 };
 // Developer worker writes one NVS blob per stable ID. UI only copies RAM.
 void Load();

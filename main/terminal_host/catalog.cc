@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
+#include <ctime>
 
 namespace agent_ui::catalog {
 namespace {
@@ -16,6 +17,33 @@ std::atomic<unsigned> revision{0};
 SemaphoreHandle_t mutex;
 constexpr char area[] = "lua_catalog";
 const char* keys[kSlots] = {"app0","app1","app2","app3","app4","app5","app6","app7"};
+// Keep appN byte-for-byte compatible with older firmware. A missing or stale
+// slot record is unknown, never a reason to hide an otherwise valid package.
+struct InstallStamp {
+    char id[sizeof(Entry::id)];
+    int64_t first;
+};
+static_assert(sizeof(InstallStamp)==56);
+int64_t ValidTime(int64_t seconds) {
+    return seconds>=1735689600LL && seconds<4102444800LL ? seconds : 0;
+}
+int64_t LoadStamp(nvs_handle_t store, int slot, const char* id) {
+    char key[20];
+    snprintf(key,sizeof(key),"first%d",slot);
+    InstallStamp stamp{};
+    size_t n=sizeof(stamp);
+    if (nvs_get_blob(store,key,&stamp,&n)!=ESP_OK || n!=sizeof(stamp) ||
+        strncmp(stamp.id,id,sizeof(stamp.id))) return 0;
+    return ValidTime(stamp.first);
+}
+esp_err_t SaveStamp(nvs_handle_t store, int slot, const Entry& item) {
+    char key[20];
+    snprintf(key,sizeof(key),"first%d",slot);
+    InstallStamp stamp{};
+    memcpy(stamp.id,item.id,strlen(item.id));
+    stamp.first=item.installed_at;
+    return nvs_set_blob(store,key,&stamp,sizeof(stamp));
+}
 Entry* Allocate() {
     return static_cast<Entry*>(heap_caps_calloc(1,sizeof(Entry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
 }
@@ -32,6 +60,7 @@ bool Unpack(Entry& item, size_t bytes) {
         if (!app_assets_find(end+1,item.assets_size,nullptr,nullptr)) return false;
         memmove(item.assets,end+1,item.assets_size);
     }
+    item.package_bytes = bytes;
     item.script[script] = 0;
     return !strncmp(item.id,"io.metalio.",11) && item.id[11] &&
            strspn(item.id+11,"abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(item.id+11);
@@ -53,8 +82,10 @@ void Load() {
         size_t n=kLimit;
         if (nvs_get_blob(store,keys[i],nullptr,&n)!=ESP_OK || n>kLimit) continue;
         Entry* p=Allocate();
-        if (p && nvs_get_blob(store,keys[i],p,&n)==ESP_OK && Unpack(*p,n)) Replace(i,p);
-        else free(p);
+        if (p && nvs_get_blob(store,keys[i],p,&n)==ESP_OK && Unpack(*p,n)) {
+            p->installed_at=LoadStamp(store,i,p->id);
+            Replace(i,p);
+        } else free(p);
     }
     nvs_close(store);
 }
@@ -70,10 +101,15 @@ const char* Install(const void* data,size_t length) {
         if (entries[i] && !strcmp(entries[i]->id,p->id)) { index=i; break; }
     }
     if (index<0) { free(p); return "catalog full"; }
+    const bool first=!entries[index];
+    p->installed_at=first ? ValidTime(std::time(nullptr)) : entries[index]->installed_at;
     nvs_handle_t store;
     auto rc=nvs_open(area,NVS_READWRITE,&store);
     if (rc==ESP_OK) {
-        rc=nvs_set_blob(store,keys[index],data,length);
+        // Stage metadata only for empty slots. After an interrupted install,
+        // an orphan stamp has no package to match and is overwritten on retry.
+        if (first) rc=SaveStamp(store,index,*p);
+        if (rc==ESP_OK) rc=nvs_set_blob(store,keys[index],data,length);
         if (rc==ESP_OK) rc=nvs_commit(store);
         nvs_close(store);
     }
