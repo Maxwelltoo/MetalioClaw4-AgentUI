@@ -34,3 +34,5 @@ cc -std=c11 -Wall -Wextra -Werror -Iruntime runtime/tests/assets.c -o /tmp/check
 ```
 
 `/tmp/today.ma2` 是模拟器和原生测试使用的单独资源区，不是完整安装包。正常安装仍调用 `tools/install_app.py`。
+
+安装时间单独保存在 NVS 的 `firstN` 记录中，与槽位及应用 ID 对应，不计入包大小。运行期间同槽替换可用 `bash terminal/tests/catalog.sh` 在仓库根目录验证。
