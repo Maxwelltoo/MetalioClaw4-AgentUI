@@ -109,7 +109,10 @@ static int request(lua_State *L)
         if (memchr(name, 0, len)) return reject(L, "unsupported");
         bool inbox = !strcmp(name, "agent.inbox");
         if (inbox && !app.host.inbox) return reject(L, "denied");
-        bool send = inbox || !strcmp(name, "session.send") || (len > 7 && !memcmp(name, "action.", 7));
+        bool action = len > 7 && !memcmp(name, "action.", 7);
+        if (action && (len > 38 || strspn(name+7, "abcdefghijklmnopqrstuvwxyz0123456789-") != len-7))
+            return reject(L, "invalid_argument");
+        bool send = inbox || !strcmp(name, "session.send") || action;
         if (send) {
             if (callback != 3 || lua_type(L, 2) != LUA_TSTRING) return reject(L, "invalid_argument");
             text = lua_tolstring(L, 2, &text_len);
