@@ -1,0 +1,1 @@
+{"id":"io.metalio.smart-home","name":"灯光控制示例","version":"0.1.0","entry":"main.lua","capabilities":["data.home-lights","action.smart-home"],"storage":{"package":"internal","data":"none"}}

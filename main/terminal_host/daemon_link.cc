@@ -126,8 +126,8 @@ struct Connection {
         if (voice) return VoiceExchange(*this,link,*voice,aad);
         // Only a metric request can start a bounded, cold Linux collector.
         const bool large = op == 5 || op == 6;
-        if (op == 1 || large) {
-            timeout = {15, 0};
+        if (op == 1 || large || op == 10) {
+            timeout = {op == 10 ? 16 : 15, 0};
             if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return false;
         }
         // Only this worker uses the two fixed PSRAM buffers.
@@ -144,7 +144,10 @@ void Complete(Job& job, const uint8_t* data) {
     job.error = errors[data[2]];
     if (job.error) return;
     if (job.op >= 5) {
-        job.parsed = terminal_parse_object(reinterpret_cast<const char*>(data+5), data[3]*256 + data[4]);
+        const bool small = job.op == 10;
+        const size_t bytes = small ? data[3] : data[3]*256 + data[4];
+        if (bytes > (small ? 128u : 3072u)) { job.error = "invalid_reply"; return; }
+        job.parsed = terminal_parse_object(reinterpret_cast<const char*>(data+(small ? 4 : 5)), bytes);
         job.result.object = job.parsed;
         if (!job.parsed) job.error = "invalid_reply";
     } else if (job.op == 2 && data[3] == 4) {

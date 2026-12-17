@@ -84,11 +84,29 @@ static void press_key(lv_obj_t *root, int index) {
 static unsigned parts, allowed;
 static bool ask;
 static int op;
+static int reads_home, prepares, confirms;
 static bool bad_text;
 static cJSON *fixture;
 static void *remote_begin(const char *name, const char *text, size_t n) {
     CHECK(started == ended);
-    if (!strcmp(name, "agent.inbox")) {
+    if (!strcmp(name,"data.home-lights") || !strcmp(name,"action.smart-home")) {
+        op=5;
+        const char *raw;
+        if (!strcmp(name,"data.home-lights")) {
+            ++reads_home;
+            raw="{\"lights\":[{\"entity\":\"light.demo\",\"state\":\"off\"}]}";
+        } else if (strstr(text,"prepare")) {
+            ++prepares;
+            CHECK(n<=96 && strstr(text,"light.demo") && strstr(text,"\"on\":true"));
+            raw="{\"status\":\"prepare\",\"nonce\":\"abcdefghijklmnop\",\"summary\":\"ON light.demo\"}";
+        } else {
+            CHECK(n<=96 && strstr(text,"confirm") && strstr(text,"abcdefghijklmnop"));
+            ++confirms;
+            raw="{\"status\":\"ok\",\"accepted\":true}";
+        }
+        fixture=terminal_parse_object(raw,strlen(raw));
+        CHECK(fixture);
+    } else if (!strcmp(name, "agent.inbox")) {
         op = 5;
         const char *list = "{\"rows\":[{\"ref\":\"abc\",\"title\":\"试验\",\"state\":\"idle\"}]}";
         const char *history = "{\"ref\":\"abc\",\"first\":2,\"total\":6,\"roles\":[\"user\",\"agent\",\"user\",\"agent\"],\"blocks\":[\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\"],\"state\":\"end_turn\",\"op\":\"abcdef0123456789\"}";
@@ -341,7 +359,27 @@ int main(int argc, char **argv) {
         host.assets=today ? assets : NULL;host.assets_size=today ? bytes : 0;
         host.inbox = strstr(argv[i], "apps/inbox/") != NULL;
         host.voice = host.inbox ? fake_voice : NULL;
+        bool home=strstr(argv[i],"examples/smart-home/")!=NULL;
+        const char *actions[]={"action.smart-home"};
+        host.actions=actions;host.action_count=0;
+        if (home) {
+            CHECK(terminal_bindings_start(parent, source, len, &host, NULL, 0));
+            for(int n=0;n<4;n++){lv_tick_inc(20);lv_timer_handler();}
+            lv_obj_t *root=lv_obj_get_child(parent,0);
+            press_key(root,-1);
+            CHECK(!prepares && !confirms && reads_home==1);
+            terminal_bindings_stop();
+            host.action_count=1;
+        }
         CHECK(terminal_bindings_start(parent, source, len, &host, NULL, 0));
+        if (home) {
+            for(int n=0;n<4;n++){lv_tick_inc(20);lv_timer_handler();}
+            lv_obj_t *root=lv_obj_get_child(parent,0);
+            press_key(root,-1);CHECK(prepares==1 && !confirms);
+            press_key(root,9);press_key(root,10);CHECK(!confirms);
+            press_key(root,-1);press_key(root,10);press_key(root,10);
+            CHECK(prepares==2 && confirms==1 && reads_home==3);
+        }
         if (host.inbox) {
             for(int n=0;n<4;n++){lv_tick_inc(20);lv_timer_handler();}
             lv_obj_t *root=lv_obj_get_child(parent,0);

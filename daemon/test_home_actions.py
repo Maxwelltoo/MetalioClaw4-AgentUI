@@ -18,6 +18,15 @@ class Controls(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
+            def do_GET(self):
+                if self.path != '/api/states' or self.headers.get('Authorization') != 'Bearer ' + secret:
+                    self.send_error(403)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps([dict(entity_id='light.demo', state='off', attributes={'hidden':1}),
+                                             dict(entity_id='light.other',state='on')]).encode())
+
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 calls.append((self.path, body, self.headers.get('Authorization') == 'Bearer ' + secret))
@@ -36,8 +45,12 @@ class Controls(unittest.TestCase):
 
         prepare = dict(phase='prepare', args=dict(entity='light.demo', on=True))
         self.assertEqual(send(prepare)[0], metalio.DENIED)
-        configure(service.actions, dict(METALIO_HA_LIGHTS='light.demo', METALIO_HA_TOKEN=secret,
+        service.sources[b'home-lights'] = configure(service.actions, dict(METALIO_HA_LIGHTS='light.demo', METALIO_HA_TOKEN=secret,
                                         METALIO_HA_URL=f'http://127.0.0.1:{server.server_port}'))
+        frame = (bytes([1,5,80,0,2,208,2,208,11])+b'home-lights').ljust(144,b'\0')
+        status, raw = service.device(frame)
+        self.assertEqual(status, metalio.OK)
+        self.assertEqual(json.loads(raw), {'lights':[{'entity':'light.demo','state':'off'}]})
         for invalid in [dict(entity='light.other'), dict(on=1), dict(service='toggle'), dict(on=[] )]:
             self.assertEqual(send(dict(phase='prepare', args=prepare['args'] | invalid))[0], metalio.DENIED)
         for on in (True, False):

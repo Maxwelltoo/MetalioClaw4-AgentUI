@@ -17,6 +17,8 @@ import time
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+if sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from actions import ActionError, ActionRegistry, strict_object
 
 PORT = 18793
@@ -290,14 +292,14 @@ def serve():
     os.umask(0o077)
     address, key = configuration()
     service = Service(key)
-    if os.environ.get("METALIO_HA_LIGHTS"):
-        from home_actions import configure
-        configure(service.actions)
-        os.environ.pop('METALIO_HA_TOKEN', None)  # Never pass the credential to collectors.
     base = Path(__file__).resolve().parent
     sys.path.insert(0, str(base))
     from sources import registry
     service.sources = {name.encode(): src for name, src in registry(base/'collectors').items()}
+    if os.environ.get('METALIO_HA_LIGHTS'):
+        from home_actions import configure
+        service.sources[b'home-lights'] = configure(service.actions)
+        os.environ.pop('METALIO_HA_TOKEN', None)  # Never pass the credential to collectors.
     path = socket_path()
     with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as local:
         tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
