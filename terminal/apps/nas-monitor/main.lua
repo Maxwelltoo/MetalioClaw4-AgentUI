@@ -51,27 +51,31 @@ local function row(i,name,value,ratio,alert)
     end
     r.bar:set_pos(ratio and 54 or 760,r.y+60)
 end
+local offset=0
 local function render(d,err)
     local online=d~=nil
     d=d or {}
     local status=err=='stale' and '数据已过期' or '等待采集器'
     if err=='unsupported' then status='需升级固件' end
-    if online then status=d.simulated and '模拟数据' or ('更新于 '..d.age_s..' 秒前') end
+    if online then status=d.simulated and '模拟数据' or (d.age_s and ('更新于 '..d.age_s..' 秒前') or '已获取快照') end
     state:set_text(status)
     state:set_style({text_color=online and c.green or c.warning})
     if tasks then
         local list=d.containers or {}
         if #list>0 then
+            if offset>=#list then offset=0 end
+            local last=offset
             for i=1,4 do
-                local item=list[i]
+                local item=list[offset+i]
                 if item then
+                    last=offset+i
                     local bad=item.state~='running'
                     row(i,item.name,item.state..(item.status and item.status~='' and '  '..item.status or ''),nil,bad)
                 else
-                    row(i,'','','',false)
+                    row(i,'','',nil,false)
                 end
             end
-            note:set_text(#list>4 and ('显示前 4 个，共 '..#list..' 个容器') or ('共 '..#list..' 个容器'))
+            note:set_text(#list>4 and ((offset+1)..'-'..last..' / '..#list..' 个容器  再点任务翻页') or ('共 '..#list..' 个容器'))
         else
             local ratio=d.total and d.total>0 and d.running and d.running<=d.total and d.running*100/d.total or nil
             row(1,'容器运行中',display(d.running,'')..' / '..display(d.total,''),ratio)
@@ -95,6 +99,7 @@ local function refresh()
     if not ok and why~='busy' then render(nil,why) end
 end
 local function tab(show_tasks)
+    offset=tasks and show_tasks and offset+4 or 0
     tasks=show_tasks
     overview:set_style({bg_color=tasks and c.raised or c.accent,text_color=tasks and c.text or c.ink})
     jobs:set_style({bg_color=tasks and c.accent or c.raised,text_color=tasks and c.ink or c.text})

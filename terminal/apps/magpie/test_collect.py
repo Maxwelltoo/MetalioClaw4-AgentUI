@@ -62,13 +62,12 @@ class Tests(unittest.TestCase):
             collect.summarize('', '', NOW)
 
     def test_quota_accounts(self):
-        data = collect.quotas('alice@example.com 5h 23% 7d 41% | bob 5h 88% 7d 12%')
-        self.assertEqual(data['accounts'], [
-            {'name': 'alice@example.com', 'h5': 23, 'd7': 41},
-            {'name': 'bob', 'h5': 88, 'd7': 12},
-        ])
-        self.assertEqual(data['peak_5h'], 88)
-        self.assertEqual(data['seen_5h'], 2)
+        rows = [dict(agent='codex',user='private@example.invalid',windows=[
+            dict(name='5 hours',used=0),dict(name='7 days',used=41.5),dict(name='private',used=None)])]*12
+        data = collect.subscriptions(rows)
+        self.assertEqual(len(data['accounts']), 12)
+        self.assertEqual(data['accounts'][-1], dict(name='codex-12',windows=['5h 0%', '7d 41.5%', 'W3 --']))
+        self.assertNotIn('private',json.dumps(data))
 
     def test_quota_rejects_unbounded_labels(self):
         self.assertEqual(collect.quotas('account 5h 12% status 7d 18%').get('accounts', []), [])

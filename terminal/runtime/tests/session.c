@@ -52,7 +52,7 @@ static const char *device(terminal_snapshot_t *out) {
     out->fields[out->count++] = (terminal_field_t){"storage", 1, TERMINAL_BOOLEAN};
     return NULL;
 }
-static int nas_reads, subscribed, unsubscribed, started, ended;
+static int nas_requests, nas_reads, subscribed, unsubscribed, started, ended;
 static bool subscribe(const char *name, bool enable) {
     CHECK(!strcmp(name, "nas.status"));
     if (enable) ++subscribed; else ++unsubscribed;
@@ -110,6 +110,7 @@ static void *remote_begin(const char *name, const char *text, size_t n) {
     } else {
         CHECK(!text && !n);
         if (!strncmp(name, "data.", 5)) {
+            if (!strcmp(name,"data.nas-monitor")) ++nas_requests;
             op = 5;
             if (!strcmp(name, "data.test")) {
                 const char raw[] = "{\"rows\":[{\"title\":\"今天\",\"x\":0.5,\"ok\":true}]}";
@@ -410,7 +411,15 @@ int main(int argc, char **argv) {
                 lv_tick_inc(1050); lv_timer_handler();
                 lv_tick_inc(20); lv_timer_handler();
             }
-            CHECK(nas_reads == 4);
+            CHECK(nas_requests == 4);
+        }
+        if (strstr(argv[i],"nas-monitor") || strstr(argv[i],"magpie")) {
+            lv_obj_t *root=lv_obj_get_child(parent,0);
+            for (int click=0;click<3;++click) {
+                lv_obj_send_event(lv_obj_get_child(root,-1),LV_EVENT_CLICKED,NULL);
+                for(int n=0;n<4;++n){lv_tick_inc(20);lv_timer_handler();}
+                CHECK(terminal_bindings_alive());
+            }
         }
         CHECK(terminal_bindings_alive());
         terminal_bindings_stop();

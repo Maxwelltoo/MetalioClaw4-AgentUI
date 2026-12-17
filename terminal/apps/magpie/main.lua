@@ -70,6 +70,7 @@ end
 local function detail(p)
     return (p.calls or '--')..' 次  '..(p.tokens or '--')..' tokens'..((p.missing or 0)>0 and '  有缺价' or '')
 end
+local offset=0
 local function render()
     for i,r in ipairs(rows) do
         r.bg:set_pos(760,0)
@@ -111,15 +112,27 @@ local function render()
         local accounts=d.accounts
         if accounts and #accounts>0 then
             heading:set_text('订阅账号 · 最近上报的已用比例')
-            for i=1,4 do
-                local a=accounts[i]
-                if a then
-                    local h=a.h5 and ('5 小时 '..a.h5..'%') or '5 小时 --'
-                    local w=a.d7 and ('7 天 '..a.d7..'%') or '7 天 --'
-                    row(i,a.name,h..'   '..w,nil,a.h5 and a.h5>=90)
+            local lines={}
+            for _,a in ipairs(accounts) do
+                if a.windows then
+                    if #a.windows==0 then lines[#lines+1]={a.name,'暂无额度',''} end
+                    for j=1,#a.windows,2 do
+                        lines[#lines+1]={a.name,a.windows[j],a.windows[j+1] or ''}
+                    end
+                else
+                    lines[#lines+1]={a.name,'5h '..(a.h5 and a.h5..'%' or '--'),'7d '..(a.d7 and a.d7..'%' or '--')}
                 end
             end
-            note:set_text(#accounts>4 and ('显示前 4 个，共 '..#accounts..' 个账号') or ('共 '..#accounts..' 个账号'))
+            if offset>=#lines then offset=0 end
+            local last=offset
+            for i=1,4 do
+                local a=lines[offset+i]
+                if a then
+                    row(i,a[1],a[2],a[3])
+                    last=offset+i
+                end
+            end
+            note:set_text(#accounts..'/'..(d.account_count or #accounts)..' 账号  '..(offset+1)..'-'..last..'/'..#lines..' 行  再点额度翻页')
         else
             heading:set_text('订阅额度 · 最近上报的已用比例')
             quota(1,'5 小时',d.peak_5h,d.seen_5h)
@@ -145,6 +158,7 @@ for i,name in ipairs(pages) do
     b:set_style({bg_color=c.raised,bg_opa=255,radius=14,text_color=c.text})
     buttons[i]=b
     b:on('clicked',function()
+        offset=page==4 and i==4 and offset+4 or 0
         page=i
         render()
         if not data then refresh() end

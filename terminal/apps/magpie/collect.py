@@ -1,4 +1,5 @@
-"""Read the local Magpie ledger and quota footer. Never forward source rows."""
+"""Read the local Magpie ledger and subscription windows. Never forward source rows."""
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import io
 import json
@@ -58,10 +59,27 @@ class Part:
         return result
 
 
-ACCOUNT = re.compile(
-    r'(?<![A-Za-z0-9_.@+-])([A-Za-z0-9][A-Za-z0-9_.@+-]{0,39})'
-    r'(?:(?:\s+|[|,:;]+)5h\s+([0-9]{1,3})%)?'
-    r'(?:(?:\s+|[|,:;]+)7d\s+([0-9]{1,3})%)?', re.I)
+def subscriptions(rows):
+    if not isinstance(rows, list):
+        raise ValueError
+    accounts = []
+    labels = {'5 hours':'5h', '7 days':'7d', 'Weekly':'Week', 'Credits':'Credits',
+              'Chat requests':'Chat', 'Completions':'Completions', 'Trial credits':'Trial',
+              'Extra credits':'Extra', 'Total credits':'Credits', 'Cursor Models':'Cursor',
+              'Other Models':'Other', 'On-demand':'On-demand', 'Grok Bot':'Grok',
+              'Free usage':'Free', 'Total':'Total', 'Agent hours':'Hours'}
+    for i, row in enumerate(rows[:24], 1):
+        agent = row.get('agent')
+        if agent not in ('codex','claude','gemini','copilot','cursor','factory','antigravity','workbuddy','grok'):
+            agent = 'Account'
+        windows = []
+        for j, window in enumerate(row.get('windows') or [], 1):
+            used = window.get('used')
+            label = labels.get(window.get('name'), f'W{j}')
+            value = f'{used:.1f}'.removesuffix('.0')+'%' if type(used) in (float,int) and 0 <= used <= 100 else '--'
+            windows.append(f'{label} {value}')
+        accounts.append({'name':f'{agent}-{i:02}', 'windows':windows[:32]})
+    return {'accounts': accounts, 'account_count': len(rows)}
 
 
 def quotas(line):
@@ -72,17 +90,6 @@ def quotas(line):
         if seen:
             result['peak_' + window] = max(seen)
             result['seen_' + window] = len(seen)
-    accounts = []
-    for match in ACCOUNT.finditer(line):
-        name, h5, d7 = match.groups()
-        if name.lower() in ('account', 'accounts', 'status', 'quota', 'private') or (h5 is None and d7 is None):
-            continue
-        item = {'name': name}
-        if h5 is not None and int(h5) <= 100: item['h5'] = int(h5)
-        if d7 is not None and int(d7) <= 100: item['d7'] = int(d7)
-        if len(item) > 1: accounts.append(item)
-    if accounts:
-        result['accounts'] = accounts[:8]
     return result
 
 
@@ -126,13 +133,15 @@ def summarize(text, line, now):
 
 def main():
     signal.alarm(11)
-    text = run(['usage', '--csv', '--days', '1'], 7)
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        accounts = pool.submit(run, ['accounts','--json'], 9)
+        text = run(['usage', '--csv', '--days', '1'], 7)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+    data = summarize(text, '', now)
     try:
-        line = run(['statusline'], 2)
-    except (OSError, UnicodeError, subprocess.SubprocessError):
-        line = ''
-    data = summarize(text, line, now)
+        data.update(subscriptions(json.loads(accounts.result())))
+    except (OSError, UnicodeError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+        pass
     out = json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     if len(out.encode()) > 3072:
         raise ValueError

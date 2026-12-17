@@ -51,7 +51,7 @@ def sample():
         result['containers'] = []
     jobs = lines('systemctl', 'list-jobs', '--no-legend', '--no-pager', '--plain')
     result['jobs'] = len([x for x in jobs or [] if x.strip()])
-    return result
+    return {key: value for key, value in result.items() if value is not None}
 
 
 if __name__ == '__main__':

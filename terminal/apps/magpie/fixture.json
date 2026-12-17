@@ -14,5 +14,9 @@
     {"calls":30,"missing":0,"tokens":"68.50K","usd":"0.900"}
   ],
   "peak_5h":93,"seen_5h":3,"peak_7d":58,"seen_7d":2,
-  "accounts":[{"name":"primary@example.com","h5":93,"d7":58},{"name":"team","h5":41,"d7":22}]
+  "account_count":5,
+  "accounts":[{"name":"codex-01","windows":["5h 93%","7d 58%"]},
+    {"name":"claude-02","windows":["5h 41%","7d 22%"]},
+    {"name":"Account-03","windows":["Credits 0%","Week 25%","W3 75%"]},
+    {"name":"Account-04","windows":[]},{"name":"Account-05","windows":["Free 12%"]}]
 }
