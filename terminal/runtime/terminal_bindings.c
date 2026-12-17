@@ -112,6 +112,12 @@ static int request(lua_State *L)
         bool action = len > 7 && !memcmp(name, "action.", 7);
         if (action && (len > 38 || strspn(name+7, "abcdefghijklmnopqrstuvwxyz0123456789-") != len-7))
             return reject(L, "invalid_argument");
+        if (action) {
+            bool declared = false;
+            for (size_t i = 0; i < app.host.action_count; ++i)
+                if (app.host.actions[i] && !strcmp(app.host.actions[i], name)) { declared = true; break; }
+            if (!declared) return reject(L, "denied");
+        }
         bool send = inbox || !strcmp(name, "session.send") || action;
         if (send) {
             if (callback != 3 || lua_type(L, 2) != LUA_TSTRING) return reject(L, "invalid_argument");

@@ -18,6 +18,8 @@ typedef struct {
     const char *(*reply)(unsigned sequence); // Legacy demo only
     const terminal_capability_t *capabilities; // Borrowed until stop
     size_t count;
+    const char *const *actions; // Verified manifest actions, borrowed until stop
+    size_t action_count;
     const terminal_remote_t *remote; // Optional, borrowed until stop
     bool inbox; // Only the trusted Inbox package may submit decisions.
     void (*keyboard)(lv_obj_t *textarea, bool show); // Local UI thread only

@@ -96,7 +96,7 @@ bool Start(const Script& script, bool inbox=false) {
 #else
         nullptr,
 #endif
-        DemoReply, nullptr, 0,
+        DemoReply, nullptr, 0, nullptr, 0,
     };
     terminal::RegisterSnapshots(host);
     host.inbox=inbox;
