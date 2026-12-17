@@ -9,7 +9,8 @@
     "models":{"type":"array","maxItems":4,"items":{"$ref":"#/$defs/model"}},
     "trend":{"type":"array","minItems":4,"maxItems":4,"items":{"$ref":"#/$defs/part"}},
     "peak_5h":{"$ref":"#/$defs/percent"}, "peak_7d":{"$ref":"#/$defs/percent"},
-    "seen_5h":{"$ref":"#/$defs/seen"}, "seen_7d":{"$ref":"#/$defs/seen"}
+    "seen_5h":{"$ref":"#/$defs/seen"}, "seen_7d":{"$ref":"#/$defs/seen"},
+     "accounts":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/account"}}
   },
   "dependentRequired":{"peak_5h":["seen_5h"],"peak_7d":["seen_7d"],"seen_5h":["peak_5h"],"seen_7d":["peak_7d"]},
   "$defs":{
@@ -21,6 +22,11 @@
     "part":{
       "type":"object","additionalProperties":false,"required":["calls","missing"],
       "properties":{"calls":{"$ref":"#/$defs/count"},"missing":{"$ref":"#/$defs/count"},"usd":{"$ref":"#/$defs/usd"},"tokens":{"$ref":"#/$defs/tokens"}}
+    },
+    "account":{
+      "type":"object","additionalProperties":false,"required":["name"],
+      "properties":{"name":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,39}$"},"h5":{"$ref":"#/$defs/percent"},"d7":{"$ref":"#/$defs/percent"}},
+      "anyOf":[{"required":["h5"]},{"required":["d7"]}]
     },
     "model":{
       "type":"object","additionalProperties":false,"required":["calls","missing","name"],

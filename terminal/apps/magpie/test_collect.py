@@ -72,3 +72,21 @@ class Tests(unittest.TestCase):
         for d in (json.loads(Path('fixture.json').read_text()), sample(), sample({}, line='5h 0%')):
             validator.validate(d)
             self.assertFalse(validator.is_valid(d | {'simulated': True}))
+
+
+from collect import quotas
+
+
+def test_quota_accounts():
+    data = collect.quotas('alice@example.com 5h 23% 7d 41% | bob 5h 88% 7d 12%')
+    assert data['peak_5h'] == 88
+    assert data['seen_5h'] == 2
+    assert data['accounts'] == [
+        {'name': 'alice@example.com', 'h5': 23, 'd7': 41},
+        {'name': 'bob', 'h5': 88, 'd7': 12},
+    ]
+
+
+def test_quota_rejects_unbounded_labels():
+    data = collect.quotas('account 5h 12% status 7d 18%')
+    assert data['accounts'] == []

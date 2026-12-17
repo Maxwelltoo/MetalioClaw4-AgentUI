@@ -108,10 +108,24 @@ local function render()
         end
         note:set_text((not list or not list[1]) and '暂无记录' or '美元仅含已知费用，缺价另行标注')
     else
-        heading:set_text('订阅额度 · 最近上报的已用比例')
-        quota(1,'5 小时',d.peak_5h,d.seen_5h)
-        quota(2,'7 天',d.peak_7d,d.seen_7d)
-        note:set_text('窗口可能来自不同账号，上报可能滞后')
+        local accounts=d.accounts
+        if accounts and #accounts>0 then
+            heading:set_text('订阅账号 · 最近上报的已用比例')
+            for i=1,4 do
+                local a=accounts[i]
+                if a then
+                    local h=a.h5 and ('5 小时 '..a.h5..'%') or '5 小时 --'
+                    local w=a.d7 and ('7 天 '..a.d7..'%') or '7 天 --'
+                    row(i,a.name,h..'   '..w,nil,a.h5 and a.h5>=90)
+                end
+            end
+            note:set_text(#accounts>4 and ('显示前 4 个，共 '..#accounts..' 个账号') or ('共 '..#accounts..' 个账号'))
+        else
+            heading:set_text('订阅额度 · 最近上报的已用比例')
+            quota(1,'5 小时',d.peak_5h,d.seen_5h)
+            quota(2,'7 天',d.peak_7d,d.seen_7d)
+            note:set_text('窗口可能来自不同账号，上报可能滞后')
+        end
     end
 end
 local function refresh()

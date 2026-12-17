@@ -58,13 +58,31 @@ class Part:
         return result
 
 
+ACCOUNT = re.compile(
+    r'(?<![A-Za-z0-9_.@+-])([A-Za-z0-9][A-Za-z0-9_.@+-]{0,39})'
+    r'(?:(?:\s+|[|,:;]+)5h\s+([0-9]{1,3})%)?'
+    r'(?:(?:\s+|[|,:;]+)7d\s+([0-9]{1,3})%)?', re.I)
+
+
 def quotas(line):
     result = {}
-    for window in ('5h', '7d'):
-        values = [int(p) for p in re.findall(r'(?<!\S)' + window + r'\s+([0-9]{1,3})%(?!\w)', line) if int(p) <= 100]
-        if values:
-            result['peak_' + window] = max(values)
-            result['seen_' + window] = len(values)
+    values = {window: [int(p) for p in re.findall(r'(?<!\S)' + window + r'\s+([0-9]{1,3})%(?!\w)', line)
+              if int(p) <= 100] for window in ('5h', '7d')}
+    for window, seen in values.items():
+        if seen:
+            result['peak_' + window] = max(seen)
+            result['seen_' + window] = len(seen)
+    accounts = []
+    for match in ACCOUNT.finditer(line):
+        name, h5, d7 = match.groups()
+        if name.lower() in ('account', 'accounts', 'status', 'quota', 'private') or (h5 is None and d7 is None):
+            continue
+        item = {'name': name}
+        if h5 is not None and int(h5) <= 100: item['h5'] = int(h5)
+        if d7 is not None and int(d7) <= 100: item['d7'] = int(d7)
+        if len(item) > 1: accounts.append(item)
+    if accounts:
+        result['accounts'] = accounts[:8]
     return result
 
 

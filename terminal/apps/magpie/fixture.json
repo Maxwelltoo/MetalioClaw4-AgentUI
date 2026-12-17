@@ -13,5 +13,6 @@
     {"calls":12,"missing":2,"tokens":"25.00K","usd":"0.300"},
     {"calls":30,"missing":0,"tokens":"68.50K","usd":"0.900"}
   ],
-  "peak_5h":93,"seen_5h":3,"peak_7d":58,"seen_7d":2
+  "peak_5h":93,"seen_5h":3,"peak_7d":58,"seen_7d":2,
+  "accounts":[{"name":"primary@example.com","h5":93,"d7":58},{"name":"team","h5":41,"d7":22}]
 }
