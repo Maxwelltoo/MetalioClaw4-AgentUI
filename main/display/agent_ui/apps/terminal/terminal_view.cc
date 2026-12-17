@@ -127,6 +127,7 @@ bool Start(const Script& script, bool inbox=false) {
     };
 #ifdef METALIO_DEV_SERVER
     static const char* action_refs[8];
+    terminal::SetActionAppId(package ? package->id : nullptr);
     if (package) {
         host.assets=package->assets; host.assets_size=package->assets_size;
         for (unsigned i=0; i<package->action_count; ++i) action_refs[i]=package->actions[i];

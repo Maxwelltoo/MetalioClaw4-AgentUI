@@ -32,6 +32,7 @@ TaskHandle_t worker;
 std::atomic<bool> paired{false}, failed{false};
 std::atomic<unsigned> last_reply{0};
 std::atomic<unsigned> revision{0}, subscription{0};
+const char* action_app_id = nullptr;
 struct Job {
     std::atomic<int> refs{2};
     std::atomic<bool> ready{false}, cancelled{false};
@@ -242,6 +243,7 @@ bool Subscribe(const char* name, bool enabled) {
     return true;
 }
 void* Begin(const char* name, const char* text, size_t len) {
+    char action[128];
     if (!worker || len > 128 || (len && !text)) return nullptr;
     int op = !strcmp(name, "rpc.system.uptime") ? 2 : !strcmp(name, "session.send") ? 3 : !strcmp(name, "session.recv") ? 4 : !strncmp(name, "action.", 7) ? 10 : 0;
     if (!strcmp(name, "agent.inbox") && len) op = 6;
@@ -251,6 +253,17 @@ void* Begin(const char* name, const char* text, size_t len) {
         len = strlen(text);
         if (!len || len > 31) return nullptr;
     } else if (!op || (op == 3 || op == 10) != (len > 0)) return nullptr;
+    if (op == 10 && action_app_id) {
+        const size_t id_len = strlen(action_app_id);
+        if (!len || text[len-1] != '}' || id_len > 47 || len + id_len + 10 > sizeof(action)) return nullptr;
+        memcpy(action, text, len - 1);
+        const char* prefix = ",\"uid\":\"";
+        size_t offset = len - 1;
+        memcpy(action + offset, prefix, 8); offset += 8;
+        memcpy(action + offset, action_app_id, id_len); offset += id_len;
+        action[offset++] = '\"'; action[offset++] = '}';
+        text = action; len = offset;
+    }
     auto* job = new (std::nothrow) Job;
     if (!job) return nullptr;
     job->op = op;
@@ -285,6 +298,9 @@ LinkHealth ReadHealth() {
         failed.load() || age>=45 ? ServiceState::Offline :
         !stamp ? ServiceState::Connecting : ServiceState::Online;
     return {state,age,stamp!=0};
+}
+void SetActionAppId(const char* app_id) {
+    action_app_id = app_id;
 }
 void StartLink(const std::atomic<uint32_t>* ip) {
     station = ip;
