@@ -1,11 +1,20 @@
-"""Audited action preparation and confirmation for trusted applications."""
+"""Bounded, two-phase actions. Only the trusted host registers handlers."""
 import json
+import re
 import secrets
+import threading
 import time
 
 
 class ActionError(Exception):
     pass
+
+
+def strict_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate key')
+    return obj
 
 
 class ActionRegistry:
@@ -14,76 +23,112 @@ class ActionRegistry:
         self._handlers = {}
         self._pending = {}
         self._tokens = {}
+        self._lock = threading.Lock()
+        self._worker = threading.BoundedSemaphore(1)
 
     def register(self, name, validate, handler, summary, timeout_s=10, confirm=True):
-        if not isinstance(name, str) or not name.startswith('action.') or len(name) > 36:
+        if not isinstance(name, str) or not re.fullmatch(r'action\.[a-z][a-z0-9-]{0,30}', name):
             raise ValueError('name')
-        if not callable(validate) or not callable(handler) or not isinstance(summary, str):
+        if not callable(validate) or not callable(handler) or not (isinstance(summary, str) or callable(summary)):
             raise ValueError('handler')
-        if type(timeout_s) is not int or not 1 <= timeout_s <= 15:
-            raise ValueError('timeout')
-        self._handlers[name] = (validate, handler, summary, timeout_s, bool(confirm))
+        if type(timeout_s) is not int or not 1 <= timeout_s <= 15 or confirm is not True:
+            raise ValueError('confirmation and timeout required')
+        with self._lock:
+            if name in self._handlers:
+                raise ValueError('duplicate action')
+            self._handlers[name] = (validate, handler, summary, timeout_s)
 
     @staticmethod
     def _args(raw):
-        if isinstance(raw, dict):
-            value = raw
-            encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
-            if not encoded or len(encoded) > 96:
-                raise ActionError('invalid_argument')
-        elif isinstance(raw, str) and 0 < len(raw.encode()) <= 96 and '\x00' not in raw:
-            try:
-                value = json.loads(raw)
-            except (TypeError, ValueError):
-                raise ActionError('invalid_argument')
-        else:
-            raise ActionError('invalid_argument')
-        if not isinstance(value, dict) or len(value) > 8:
-            raise ActionError('invalid_argument')
-        return value
+        try:
+            text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+            if len(text.encode()) > 96:
+                raise ValueError
+            args = json.loads(text, object_pairs_hook=strict_object)
+            if not isinstance(args, dict) or len(args) > 8:
+                raise ValueError
+            for key, value in args.items():
+                if not re.fullmatch('[a-zA-Z_][a-zA-Z_0-9]{0,47}', key):
+                    raise ValueError
+                if type(value) is int and -(2**31) <= value < 2**31 or type(value) is bool:
+                    continue
+                if not isinstance(value, str) or not value.isprintable():
+                    raise ValueError
+            return args
+        except (ValueError, TypeError, RecursionError):
+            raise ActionError('invalid_argument') from None
 
     def _purge(self, now):
-        for nonce, item in list(self._pending.items()):
-            if item['expires'] <= now:
-                del self._pending[nonce]
-        for token, expires in list(self._tokens.items()):
-            if expires <= now:
-                del self._tokens[token]
+        self._pending = {k:v for k,v in self._pending.items() if v[0] > now}
+        self._tokens = {k:v for k,v in self._tokens.items() if v > now}
 
     def prepare(self, name, raw, uid='device'):
-        now = self._clock()
-        self._purge(now)
-        item = self._handlers.get(name)
-        if item is None:
+        with self._lock:
+            item = self._handlers.get(name)
+        if not item:
             raise ActionError('denied')
-        validate, _, summary, timeout_s, confirm = item
+        validate, _, summary, _ = item
         args = self._args(raw)
         if not validate(args):
             raise ActionError('denied')
-        if not confirm:
-            return {'status': 'ready', 'summary': summary}
+        label = summary(args) if callable(summary) else summary
         nonce = secrets.token_urlsafe(12)
-        self._pending[nonce] = {'name': name, 'args': args, 'uid': uid, 'expires': now + 30}
-        return {'status': 'prepare', 'summary': summary, 'nonce': nonce, 'expires_s': 30}
+        response = dict(status='prepare', summary=label, nonce=nonce, expires_s=30)
+        if not isinstance(label, str) or not label or len(json.dumps(response, ensure_ascii=False, separators=(',', ':')).encode()) > 128:
+            raise ActionError('unavailable')
+        with self._lock:
+            now = self._clock()
+            self._purge(now)
+            if len(self._pending) >= 64:
+                raise ActionError('busy')
+            self._pending[nonce] = (now + 30, name, uid, args)
+        return response
 
     def confirm(self, name, nonce, client_token, uid='device'):
-        now = self._clock()
-        self._purge(now)
-        if not isinstance(client_token, str) or not 8 <= len(client_token) <= 32:
+        if not isinstance(nonce, str) or not isinstance(client_token, str) or not re.fullmatch('[a-zA-Z0-9_-]{8,32}', client_token):
             raise ActionError('invalid_argument')
-        if client_token in self._tokens:
-            raise ActionError('replayed')
-        pending = self._pending.pop(nonce, None)
-        if pending is None or pending['name'] != name or pending['uid'] != uid:
-            raise ActionError('denied')
-        handler = self._handlers[name][1]
-        self._tokens[client_token] = now + 60
+        with self._lock:
+            now = self._clock()
+            self._purge(now)
+            key = (uid, client_token)
+            if key in self._tokens:
+                raise ActionError('replayed')
+            pending = self._pending.get(nonce)
+            if not pending or pending[1:3] != (name, uid):
+                raise ActionError('denied')
+            if len(self._tokens) >= 256 or not self._worker.acquire(False):
+                raise ActionError('busy')
+            del self._pending[nonce]
+            self._tokens[key] = now + 60
+            _, handler, _, timeout = self._handlers[name]
+
+        # A timeout cannot undo an external write. Keep the slot until it actually exits.
+        outcome = []
+        def execute():
+            try:
+                result = handler(pending[3])
+                if not isinstance(result, dict) or 'status' in result:
+                    raise ValueError
+                reply = dict(status='ok', **result)
+                if len(json.dumps(reply, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()) > 128:
+                    raise ValueError
+                outcome.append(reply)
+            except TimeoutError:
+                outcome.append('timeout')
+            except Exception:
+                outcome.append('unavailable')
+            finally:
+                self._worker.release()
+
+        worker = threading.Thread(target=execute, daemon=True)
         try:
-            result = handler(pending['args'])
-        except TimeoutError:
+            worker.start()
+        except RuntimeError:
+            self._worker.release()
+            raise ActionError('unavailable') from None
+        worker.join(timeout)
+        if worker.is_alive():
             raise ActionError('timeout')
-        except Exception:
-            raise ActionError('unavailable')
-        if not isinstance(result, dict):
-            raise ActionError('unavailable')
-        return {'status': 'ok', **result}
+        if not outcome or isinstance(outcome[0], str):
+            raise ActionError(outcome[0] if outcome else 'unavailable')
+        return outcome[0]

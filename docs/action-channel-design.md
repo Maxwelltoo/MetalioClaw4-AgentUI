@@ -21,4 +21,10 @@ Package v2 在现有 104 字节头之后携带 action 清单。catalog 解析后
 
 当前旧包没有 action 清单，旧版宿主也没有应用身份，因此所有未验证 action 默认返回 `denied`。旧包仍可被新固件安装，Package v2 需要支持它的固件版本。旧固件会拒绝 v2 body，避免把元数据误当脚本或资源。
 
-第一版 Home Assistant 只允许固定的只读实体快照和少量明确服务，先验证协议、拒绝路径、超时和重放保护，再开放灯光或场景控制。
+## Home Assistant 灯光适配器
+
+默认不注册控制动作。管理员通过服务环境提供 `METALIO_HA_URL`（HTTPS 源或本机回环 HTTP）、`METALIO_HA_LIGHTS`（逗号分隔的 light 实体白名单）和 `METALIO_HA_TOKEN`（由服务端私密配置提供）。启动后从子进程环境移除该令牌。设备不能指定地址、服务名、路径或凭据。
+
+`io.metalio.smart-home` 声明 `action.smart-home` 后可发送 `{"phase":"prepare","args":{"entity":"light.demo","on":true}}`。应用展示返回的 summary，用户确认后才发送 confirm。仅支持显式开或关，禁止 toggle。返回 accepted 只表示服务接受请求，须重新读取实体快照核对状态。
+
+所有动作强制两阶段确认。参数只允许扁平对象，最多 8 个字段，值为布尔、32 位整数或可打印字符串。注册表最多保留 64 个待确认动作和 256 个短期令牌，同一时间只执行一个处理器。超时不会取消已发出的请求，执行槽在处理器退出后释放。遇到 timeout 或 unavailable 应先读取状态，不要自动重试。进程重启会使全部待确认动作失效。模拟服务回归可在 daemon 目录运行 `python3 -B -m unittest test_home_actions`。

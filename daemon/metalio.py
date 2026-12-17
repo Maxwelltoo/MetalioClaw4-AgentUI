@@ -17,7 +17,7 @@ import time
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from actions import ActionError, ActionRegistry
+from actions import ActionError, ActionRegistry, strict_object
 
 PORT = 18793
 CLOCK = 9  # Optional short LAN operation. No changes to v1 heartbeat, RPC or voice.
@@ -129,7 +129,7 @@ class Service:
                 return DENIED, b''
             if not 0 < len(payload)-end <= 96:
                 return DENIED, b''
-            request = json.loads(payload[end:].decode('utf-8'))
+            request = json.loads(payload[end:].decode('utf-8'), object_pairs_hook=strict_object)
             if not isinstance(request, dict) or request.get('phase') not in ('prepare', 'confirm'):
                 return DENIED, b''
             fields = {'phase', 'args'} if request['phase']=='prepare' else {'phase', 'nonce', 'client_token'}
@@ -138,12 +138,18 @@ class Service:
             name = 'action.' + slug
             uid = 'io.metalio.' + slug
             if request['phase'] == 'prepare':
-                result = self.actions.prepare(name, request.get('args'), uid)
+                if not isinstance(request['args'], dict):
+                    return DENIED, b''
+                result = self.actions.prepare(name, request['args'], uid)
             else:
                 result = self.actions.confirm(name, request.get('nonce'), request.get('client_token'), uid)
             raw = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode()
             return (OK, raw) if len(raw) <= 128 else (UNAVAILABLE, b'')
-        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError, ActionError):
+        except ActionError as exc:
+            if str(exc) in ('timeout', 'unavailable', 'busy', 'replayed'):
+                return OK, json.dumps({'status': str(exc)}).encode()
+            return DENIED, b''
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
             return DENIED, b''
 
     def device(self, request):
@@ -284,6 +290,10 @@ def serve():
     os.umask(0o077)
     address, key = configuration()
     service = Service(key)
+    if os.environ.get("METALIO_HA_LIGHTS"):
+        from home_actions import configure
+        configure(service.actions)
+        os.environ.pop('METALIO_HA_TOKEN', None)  # Never pass the credential to collectors.
     base = Path(__file__).resolve().parent
     sys.path.insert(0, str(base))
     from sources import registry
