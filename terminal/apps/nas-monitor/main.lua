@@ -60,12 +60,26 @@ local function render(d,err)
     state:set_text(status)
     state:set_style({text_color=online and c.green or c.warning})
     if tasks then
-        local ratio=d.total and d.total>0 and d.running and d.running<=d.total and d.running*100//d.total or nil
-        row(1,'容器运行中',display(d.running,'')..' / '..display(d.total,''),ratio)
-        row(2,'健康检查异常',display(d.unhealthy,' 个'),nil,(d.unhealthy or 0)>0)
-        row(3,'非零退出',display(d.failed,' 个'),nil,(d.failed or 0)>0)
-        row(4,'系统任务队列',display(d.jobs,' 项'))
-        note:set_text(online and 'Docker 容器   /   systemd 当前任务' or '采集器断开时不显示旧读数')
+        local list=d.containers or {}
+        if #list>0 then
+            for i=1,4 do
+                local item=list[i]
+                if item then
+                    local bad=item.state~='running'
+                    row(i,item.name,item.state..(item.status and item.status~='' and '  '..item.status or ''),nil,bad)
+                else
+                    row(i,'','','',false)
+                end
+            end
+            note:set_text(#list>4 and ('显示前 4 个，共 '..#list..' 个容器') or ('共 '..#list..' 个容器'))
+        else
+            local ratio=d.total and d.total>0 and d.running and d.running<=d.total and d.running*100/d.total or nil
+            row(1,'容器运行中',display(d.running,'')..' / '..display(d.total,''),ratio)
+            row(2,'健康检查异常',display(d.unhealthy,' 个'),nil,(d.unhealthy or 0)>0)
+            row(3,'非零退出',display(d.failed,' 个'),nil,(d.failed or 0)>0)
+            row(4,'系统任务队列',display(d.jobs,' 项'))
+            note:set_text(online and 'Docker 容器   /   systemd 当前任务' or '采集器断开时不显示旧读数')
+        end
     else
         local names={'CPU','内存','数据卷   01','数据卷   02'}
         local values={d.cpu,d.memory,d.vol1,d.vol2}
@@ -76,10 +90,8 @@ local function render(d,err)
         note:set_text(online and ('持续运行   '..display(d.hours,' 小时')) or '采集器断开时不显示旧读数')
     end
 end
-local subscribed=false
 local function refresh()
-    if not subscribed and t.subscribe then subscribed=t.subscribe('nas.status') end
-    local ok,why=t.request('nas.status',render)
+    local ok,why=t.request('data.nas-monitor',render)
     if not ok and why~='busy' then render(nil,why) end
 end
 local function tab(show_tasks)

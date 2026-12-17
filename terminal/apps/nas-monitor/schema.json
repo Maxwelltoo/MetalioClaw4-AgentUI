@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["cpu", "memory", "containers"],
+  "properties": {
+    "cpu": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+    "memory": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+    "vol1": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+    "vol2": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+    "hours": {"type": ["integer", "null"], "minimum": 0},
+    "jobs": {"type": ["integer", "null"], "minimum": 0},
+    "containers": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "state"],
+        "properties": {
+          "name": {"type": "string", "maxLength": 32},
+          "state": {"enum": ["running", "exited", "paused", "created", "dead", "unknown"]},
+          "status": {"type": "string", "maxLength": 64}
+        }
+      }
+    }
+  }
+}
