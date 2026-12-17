@@ -15,6 +15,15 @@ def package(folder):
     data = (folder/'main.lua').read_bytes()
     if manifest['entry'] != 'main.lua' or not re.fullmatch(r'io\.metalio\.[a-z][a-z0-9-]{0,30}', manifest['id']):
         raise ValueError('invalid app identity')
+    capabilities = manifest.get('capabilities', [])
+    if not isinstance(capabilities, list) or any(not isinstance(x, str) for x in capabilities):
+        raise ValueError('invalid capabilities')
+    for capability in capabilities:
+        if capability.startswith('action.') and not re.fullmatch(r'action\.[a-z][a-z0-9-]{0,30}', capability):
+            raise ValueError('invalid action capability')
+    actions = manifest.get('actions', {})
+    if actions and (not isinstance(actions, dict) or any(not isinstance(k, str) or not k.startswith('action.') for k in actions)):
+        raise ValueError('invalid actions')
     data = body(folder,data)
     values = [manifest[k].encode('utf-8') for k in ('id','name','version')]
     if any(not 0 < len(v) < n or b'\0' in v for v,n in zip(values,(48,40,16))):

@@ -15,4 +15,8 @@
 
 需要确认的动作分为 prepare 和 confirm。prepare 请求示例为 `{"phase":"prepare","name":"action.smart-home","args":{"entity":"light.kitchen"},"uid":"inbox"}`。它返回一次性 nonce、摘要和不超过 30 秒的有效期。confirm 请求携带同一个 nonce 和设备生成的 client token，NAS 只接受一次。超时、离线、应用退出都会使 nonce 失效。重复 client token 不得再次执行。
 
-第一版 Home Assistant 只允许固定的只读实体快照和少量明确服务，先验证协议、拒绝路径、超时和重放保护，再开放灯光或场景控制。设备运行时仍需将 action capability 与安装清单绑定，不能仅凭字符串前缀放行。
+## 当前授权边界
+
+当前应用包的 manifest 还只用于安装校验和元数据，未随脚本送入设备运行时。因此本阶段只完成了 action 名称格式校验、NAS 固定注册表和 op10 协议骨架，不能把 `action.` 前缀视为完整的 manifest 授权。正式开放控制前必须扩展包元数据或宿主启动参数，让运行时持有并校验已声明的 action capability。
+
+第一版 Home Assistant 只允许固定的只读实体快照和少量明确服务，先验证协议、拒绝路径、超时和重放保护，再开放灯光或场景控制。
