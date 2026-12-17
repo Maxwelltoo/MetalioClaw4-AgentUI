@@ -17,6 +17,7 @@ import time
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from actions import ActionError, ActionRegistry
 
 PORT = 18793
 CLOCK = 9  # Optional short LAN operation. No changes to v1 heartbeat, RPC or voice.
@@ -102,6 +103,7 @@ class Service:
         self.width = self.height = self.battery = self.charging = None
         self.inbox = collections.deque()
         self.outbox = collections.deque()
+        self.actions = ActionRegistry()
 
     def metrics(self):
         if not self.sample_lock.acquire(blocking=False):
@@ -117,11 +119,29 @@ class Service:
         finally:
             self.sample_lock.release()
 
+    def action(self, payload):
+        try:
+            request = json.loads(payload.decode('utf-8'))
+            if not isinstance(request, dict) or request.get('phase') not in ('prepare', 'confirm'):
+                return DENIED, b''
+            name = request.get('name')
+            uid = request.get('uid', 'device')
+            if not isinstance(name, str) or not isinstance(uid, str) or len(uid) > 32:
+                return DENIED, b''
+            if request['phase'] == 'prepare':
+                result = self.actions.prepare(name, request.get('args'), uid)
+            else:
+                result = self.actions.confirm(name, request.get('nonce'), request.get('client_token'), uid)
+            raw = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode()
+            return (OK, raw) if len(raw) <= 128 else (UNAVAILABLE, b'')
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError, ActionError):
+            return DENIED, b''
+
     def device(self, request):
         version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
         payload = request[9:9+size]
-        if (version != 1 or (op > 6 and op != CLOCK) or (level > 100 and level != 255) or charging > 1 or
-                size > 128 or any(request[9+size:]) or (op not in (3,5,6) and size)):
+        if (version != 1 or (op > 6 and op not in (CLOCK, 10)) or (level > 100 and level != 255) or charging > 1 or
+                size > 128 or any(request[9+size:]) or (op not in (3,5,6,10) and size)):
             return DENIED, b''
         if op == 5 and payload not in self.sources:
             return DENIED, b''
@@ -142,6 +162,8 @@ class Service:
                 self.inbox.append(payload)
             if op == 4:
                 return (OK, self.outbox.popleft()) if self.outbox else (EMPTY, b'')
+        if op == 10:
+            return self.action(payload)
         if op == 6:
             from inbox import device
             return device(payload)

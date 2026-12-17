@@ -243,14 +243,14 @@ bool Subscribe(const char* name, bool enabled) {
 }
 void* Begin(const char* name, const char* text, size_t len) {
     if (!worker || len > 128 || (len && !text)) return nullptr;
-    int op = !strcmp(name, "rpc.system.uptime") ? 2 : !strcmp(name, "session.send") ? 3 : !strcmp(name, "session.recv") ? 4 : 0;
+    int op = !strcmp(name, "rpc.system.uptime") ? 2 : !strcmp(name, "session.send") ? 3 : !strcmp(name, "session.recv") ? 4 : !strncmp(name, "action.", 7) ? 10 : 0;
     if (!strcmp(name, "agent.inbox") && len) op = 6;
     else if (!strncmp(name, "data.", 5)) {
         op = 5;
         text = name+5;
         len = strlen(text);
         if (!len || len > 31) return nullptr;
-    } else if (!op || (op == 3) != (len > 0)) return nullptr;
+    } else if (!op || (op == 3 || op == 10) != (len > 0)) return nullptr;
     auto* job = new (std::nothrow) Job;
     if (!job) return nullptr;
     job->op = op;

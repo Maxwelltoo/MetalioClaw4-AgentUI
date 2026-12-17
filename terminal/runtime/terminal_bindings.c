@@ -109,7 +109,7 @@ static int request(lua_State *L)
         if (memchr(name, 0, len)) return reject(L, "unsupported");
         bool inbox = !strcmp(name, "agent.inbox");
         if (inbox && !app.host.inbox) return reject(L, "denied");
-        bool send = inbox || !strcmp(name, "session.send");
+        bool send = inbox || !strcmp(name, "session.send") || (len > 7 && !memcmp(name, "action.", 7));
         if (send) {
             if (callback != 3 || lua_type(L, 2) != LUA_TSTRING) return reject(L, "invalid_argument");
             text = lua_tolstring(L, 2, &text_len);
@@ -134,7 +134,7 @@ static int request(lua_State *L)
     } else if (!app.host.reply) return reject(L, "unsupported");
     lua_pushvalue(L, callback);
     app.request = luaL_ref(L, LUA_REGISTRYINDEX);
-    app.structured = name && (!strncmp(name, "data.", 5) || !strcmp(name, "agent.inbox"));
+    app.structured = name && (!strncmp(name, "data.", 5) || !strncmp(name, "action.", 7) || !strcmp(name, "agent.inbox"));
     if (remote || (provider && provider->async_ops)) {
         app.job = remote ? remote->begin(name, text, text_len) : provider->async_ops->begin();
         if (!app.job) {
