@@ -15,9 +15,9 @@ struct Entry {
     size_t assets_size;
     size_t package_bytes;  // Original wire/NVS blob, including the 104-byte header.
     int64_t installed_at;  // First install in UTC seconds; zero for legacy/unsynced installs.
-    uint8_t action_count = 0;
-    char actions[8][39]{};
-    bool v2 = false;
+    uint8_t action_count;
+    char actions[8][39];
+    bool v2;
 };
 // Developer worker writes one NVS blob per stable ID. UI only copies RAM.
 void Load();

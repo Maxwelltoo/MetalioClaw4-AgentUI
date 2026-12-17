@@ -13,11 +13,11 @@
 
 ## 确认与重放
 
-需要确认的动作分为 prepare 和 confirm。prepare 请求示例为 `{"phase":"prepare","name":"action.smart-home","args":{"entity":"light.kitchen"},"uid":"inbox"}`。它返回一次性 nonce、摘要和不超过 30 秒的有效期。confirm 请求携带同一个 nonce 和设备生成的 client token，NAS 只接受一次。超时、离线、应用退出都会使 nonce 失效。重复 client token 不得再次执行。
+需要确认的动作分为 prepare 和 confirm。prepare 请求示例为 `{"phase":"prepare","args":{"entity":"light.kitchen"}}`。它返回一次性 nonce、摘要和不超过 30 秒的有效期。confirm 请求携带同一个 nonce 和设备生成的 client token，NAS 只接受一次。nonce 在消费或 30 秒后失效。当前进程保留 client token 60 秒，断线和应用退出不会主动撤销 nonce。
 
 ## 当前授权边界和 Package v2
 
-Package v2 在现有 104 字节头之后携带 action 清单。catalog 解析后，宿主把清单放入 `terminal_host_t.actions`，运行时只允许清单中的 action。设备发往 NAS 的 op10 请求由宿主注入当前安装包的 app id，NAS 用这个 id 绑定 prepare/confirm 会话。Lua 自己提供的 `uid` 不作为身份依据。
+Package v2 在现有 104 字节头之后携带 action 清单。catalog 解析后，宿主把清单放入 `terminal_host_t.actions`，运行时只允许清单中的 action。设备发往 NAS 的 op10 请求由宿主注入当前安装包的 app id，NAS 用这个 id 绑定 prepare/confirm 会话。首版限定 `io.metalio.<slug>` 只能使用 `action.<slug>`。op10 载荷为单字节长度、1 至 31 字节 slug 和最多 96 字节 JSON。NAS 拒绝 JSON 中的 `uid` 和 `name`。确认示例为 `{"phase":"confirm","nonce":"由准备响应提供","client_token":"唯一请求标识"}`。该协议依赖可信安装器和已配对设备，不能证明包签名或用户已点击确认。
 
 当前旧包没有 action 清单，旧版宿主也没有应用身份，因此所有未验证 action 默认返回 `denied`。旧包仍可被新固件安装，Package v2 需要支持它的固件版本。旧固件会拒绝 v2 body，避免把元数据误当脚本或资源。
 

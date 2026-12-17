@@ -1,5 +1,6 @@
 // Native-only. Run with bash terminal/tests/catalog.sh.
 #include <cassert>
+#include <fstream>
 #include <cstring>
 #include <ctime>
 #include <map>
@@ -44,20 +45,12 @@ static Blob package(const char* id,unsigned char color=0) {
     return b;
 }
 static void install(const Blob& b,bool ok=true) { assert((Install(b.data(),b.size())==nullptr)==ok); }
-static Blob package_v2() {
-    Blob b(104);
-    strcpy(reinterpret_cast<char*>(b.data()),"io.metalio.v2");
-    b[48]='A';b[88]='1';
-    const unsigned char meta[]={ 'M','2',2,0,1,17,'a','c','t','i','o','n','.','s','m','a','r','t','-','h','o','m','e' };
-    b.insert(b.end(),meta,meta+sizeof(meta));
-    b.push_back('a');
-    return b;
-}
 static void restart() {
     for (auto& e:entries) { free(e);e=nullptr; }
     Load();
 }
-int main() {
+int main(int argc,char** argv) {
+    assert(argc==2);
     auto old=package("io.metalio.old");
     blobs["app0"]=old;
     now=1797350400;
@@ -89,10 +82,16 @@ int main() {
     install(package("io.metalio.unsynced",5));restart();assert(Copy(2,e) && !e.installed_at);
     blobs["first1"][0]='x';restart();assert(Copy(1,e) && !e.installed_at);
     blobs["first1"].resize(3);restart();assert(Copy(1,e) && !e.installed_at);
-    auto v2=package_v2();
+    std::ifstream input(argv[1],std::ios::binary);
+    Blob v2(std::istreambuf_iterator<char>(input),{});
+    assert(v2.size()>127);
+    auto bad=v2;bad[109]=39;install(bad,false);
+    bad=v2;bad[117]='9';install(bad,false);
     install(v2);
-    bool found_v2=false;
-    for (int i=0; i<kSlots; ++i) if (Copy(i,e) && e.v2 && e.action_count==1 && !strcmp(e.actions[0],"action.smart-home")) found_v2=true;
-    assert(found_v2);
+    restart();
+    assert(Copy(3,e) && e.v2 && e.action_count==1 && !strcmp(e.actions[0],"action.smart-home"));
+    assert(!strcmp(e.script,"return 42") && !strcmp(e.id,"io.metalio.smart-home"));
+    install(package("io.metalio.smart-home"));
+    assert(Copy(3,e) && !e.v2 && !e.action_count);
     puts("catalog OK: legacy, metadata, failed writes, unsynced clock, cold reload, 64 live updates");
 }

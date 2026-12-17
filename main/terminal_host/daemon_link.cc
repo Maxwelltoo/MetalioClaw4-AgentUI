@@ -32,7 +32,7 @@ TaskHandle_t worker;
 std::atomic<bool> paired{false}, failed{false};
 std::atomic<unsigned> last_reply{0};
 std::atomic<unsigned> revision{0}, subscription{0};
-const char* action_app_id = nullptr;
+char action_app_id[48]{};
 struct Job {
     std::atomic<int> refs{2};
     std::atomic<bool> ready{false}, cancelled{false};
@@ -253,16 +253,16 @@ void* Begin(const char* name, const char* text, size_t len) {
         len = strlen(text);
         if (!len || len > 31) return nullptr;
     } else if (!op || (op == 3 || op == 10) != (len > 0)) return nullptr;
-    if (op == 10 && action_app_id) {
-        const size_t id_len = strlen(action_app_id);
-        if (!len || text[len-1] != '}' || id_len > 47 || len + id_len + 10 > sizeof(action)) return nullptr;
-        memcpy(action, text, len - 1);
-        const char* prefix = ",\"uid\":\"";
-        size_t offset = len - 1;
-        memcpy(action + offset, prefix, 8); offset += 8;
-        memcpy(action + offset, action_app_id, id_len); offset += id_len;
-        action[offset++] = '\"'; action[offset++] = '}';
-        text = action; len = offset;
+    if (op == 10) {
+        // One application namespace per action. Never trust identity fields in Lua JSON.
+        if (strncmp(action_app_id,"io.metalio.",11) || strcmp(action_app_id+11,name+7)) return nullptr;
+        const size_t slug = strlen(name+7);
+        if (!slug || slug>31 || len>96) return nullptr;
+        action[0] = static_cast<char>(slug);
+        memcpy(action+1,name+7,slug);
+        memcpy(action+1+slug,text,len);
+        text = action;
+        len += 1+slug;
     }
     auto* job = new (std::nothrow) Job;
     if (!job) return nullptr;
@@ -300,7 +300,8 @@ LinkHealth ReadHealth() {
     return {state,age,stamp!=0};
 }
 void SetActionAppId(const char* app_id) {
-    action_app_id = app_id;
+    memset(action_app_id,0,sizeof(action_app_id));
+    if (app_id && strlen(app_id)<sizeof(action_app_id)) strcpy(action_app_id,app_id);
 }
 void StartLink(const std::atomic<uint32_t>* ip) {
     station = ip;

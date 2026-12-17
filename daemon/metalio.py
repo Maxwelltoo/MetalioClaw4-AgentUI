@@ -121,13 +121,22 @@ class Service:
 
     def action(self, payload):
         try:
-            request = json.loads(payload.decode('utf-8'))
+            if not payload or not 1 <= payload[0] <= 31:
+                return DENIED, b''
+            end = 1 + payload[0]
+            slug = payload[1:end].decode('ascii')
+            if not slug or not slug[0].islower() or not slug.replace('-', 'a').isalnum() or slug.lower()!=slug:
+                return DENIED, b''
+            if not 0 < len(payload)-end <= 96:
+                return DENIED, b''
+            request = json.loads(payload[end:].decode('utf-8'))
             if not isinstance(request, dict) or request.get('phase') not in ('prepare', 'confirm'):
                 return DENIED, b''
-            name = request.get('name')
-            uid = request.get('uid', 'device')
-            if not isinstance(name, str) or not isinstance(uid, str) or len(uid) > 32:
+            fields = {'phase', 'args'} if request['phase']=='prepare' else {'phase', 'nonce', 'client_token'}
+            if set(request) != fields:
                 return DENIED, b''
+            name = 'action.' + slug
+            uid = 'io.metalio.' + slug
             if request['phase'] == 'prepare':
                 result = self.actions.prepare(name, request.get('args'), uid)
             else:

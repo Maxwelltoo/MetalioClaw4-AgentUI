@@ -4,7 +4,6 @@ import json
 import re
 import struct
 from pathlib import Path
-from client import Client
 from pack_assets import body
 
 APPS = Path(__file__).resolve().parents[1]/'apps'
@@ -22,14 +21,16 @@ def package(folder):
         if capability.startswith('action.') and not re.fullmatch(r'action\.[a-z][a-z0-9-]{0,30}', capability):
             raise ValueError('invalid action capability')
     actions = manifest.get('actions', {})
-    if actions and (not isinstance(actions, dict) or any(not isinstance(k, str) or not k.startswith('action.') for k in actions)):
+    if not isinstance(actions, dict) or any(not re.fullmatch(r'action\.[a-z][a-z0-9-]{0,30}', k) for k in actions):
         raise ValueError('invalid actions')
     declared = list(dict.fromkeys([x for x in capabilities if x.startswith('action.')] + list(actions)))
+    if any(x != 'action.' + manifest['id'][11:] for x in declared):
+        raise ValueError('action outside app namespace')
     if len(declared) > 8:
         raise ValueError('too many actions')
     metadata = b''
     if declared:
-        metadata = b'M2\\x02\\x00' + bytes([len(declared)])
+        metadata = b'M2\x02\x00' + bytes([len(declared)])
         for action in declared:
             raw = action.encode('ascii')
             if len(raw) > 38:
@@ -47,6 +48,7 @@ if __name__=='__main__':
     parser.add_argument('folders',nargs='+',type=Path)
     args=parser.parse_args()
     apps=[package(path if path.is_dir() else APPS/path) for path in args.folders]
+    from client import Client
     c=Client()
     for app in apps:
         c.command('install',app)

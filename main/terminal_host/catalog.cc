@@ -54,7 +54,7 @@ bool Unpack(Entry& item, size_t bytes) {
     size_t n = bytes - 104;
     if (n >= 5 && body[0]=='M' && body[1]=='2' && body[2]==2 && body[3]==0) {
         const uint8_t count = body[4];
-        if (count > 8) return false;
+        if (!count || count > 8) return false;
         size_t offset = 5;
         item.action_count = 0;
         for (uint8_t i=0; i<count; ++i) {
@@ -62,8 +62,11 @@ bool Unpack(Entry& item, size_t bytes) {
             const uint8_t length = body[offset++];
             memcpy(item.actions[i], body + offset, length);
             item.actions[i][length] = 0;
-            if (length <= 7 || strncmp(item.actions[i], "action.", 7) || !item.actions[i][7] ||
+            if (length <= 7 || strncmp(item.actions[i], "action.", 7) || item.actions[i][7] < 'a' || item.actions[i][7] > 'z' ||
                 strspn(item.actions[i] + 7, "abcdefghijklmnopqrstuvwxyz0123456789-") != static_cast<size_t>(length - 7)) return false;
+            if (strcmp(item.actions[i]+7,item.id+11)) return false;
+            for (unsigned j=0; j<i; ++j)
+                if (!strcmp(item.actions[j],item.actions[i])) return false;
             offset += length;
             ++item.action_count;
         }
@@ -80,6 +83,7 @@ bool Unpack(Entry& item, size_t bytes) {
         memmove(item.assets,end+1,item.assets_size);
     }
     item.package_bytes = bytes;
+    if (item.v2) memmove(item.script,body,script);
     item.script[script] = 0;
     return !strncmp(item.id,"io.metalio.",11) && item.id[11] &&
            strspn(item.id+11,"abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(item.id+11);

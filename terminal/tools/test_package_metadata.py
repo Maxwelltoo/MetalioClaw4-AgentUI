@@ -13,7 +13,7 @@ class Metadata(unittest.TestCase):
     def test_v2_prefix_precedes_script(self):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)
-            metadata = b'M2\x02\x00\x01\x15action.smart-home'
+            metadata = b'M2\x02\x00\x01\x11action.smart-home'
             packet = body(folder, b'print(1)', metadata)
             self.assertTrue(packet.startswith(metadata + b'print(1)'))
 
