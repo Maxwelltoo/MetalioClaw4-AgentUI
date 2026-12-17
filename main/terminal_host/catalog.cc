@@ -52,6 +52,25 @@ bool Unpack(Entry& item, size_t bytes) {
         !item.id[0] || !item.name[0] || !item.version[0]) return false;
     const auto* body = reinterpret_cast<const uint8_t*>(&item) + 104;
     size_t n = bytes - 104;
+    if (n >= 5 && body[0]=='M' && body[1]=='2' && body[2]==2 && body[3]==0) {
+        const uint8_t count = body[4];
+        if (count > 8) return false;
+        size_t offset = 5;
+        item.action_count = 0;
+        for (uint8_t i=0; i<count; ++i) {
+            if (offset >= n || !body[offset] || body[offset] > 38 || offset + 1 + body[offset] >= n) return false;
+            const uint8_t length = body[offset++];
+            memcpy(item.actions[i], body + offset, length);
+            item.actions[i][length] = 0;
+            if (length <= 7 || strncmp(item.actions[i], "action.", 7) || !item.actions[i][7] ||
+                strspn(item.actions[i] + 7, "abcdefghijklmnopqrstuvwxyz0123456789-") != static_cast<size_t>(length - 7)) return false;
+            offset += length;
+            ++item.action_count;
+        }
+        item.v2 = true;
+        body += offset;
+        n -= offset;
+    }
     const auto* end = static_cast<const uint8_t*>(memchr(body, 0, n));
     size_t script = end ? size_t(end-body) : n;
     if (!script || script >= sizeof(item.script)) return false;

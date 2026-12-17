@@ -65,12 +65,14 @@ def pack_assets(folder):
     return out
 
 
-def body(folder, script):
+def body(folder, script, metadata=b''):
     if not 0 < len(script) <= MAX_SCRIPT or b'\0' in script:
         raise ValueError('invalid app body')
     script.decode('utf-8')
+    if metadata and (not metadata.startswith(b'M2\x02\x00') or len(metadata) > 400):
+        raise ValueError('invalid package metadata')
     assets = pack_assets(folder)
-    data = script + (b'\0' + assets if assets else b'')
+    data = metadata + script + (b'\0' + assets if assets else b'')
     if 104 + len(data) > MAX_PACKAGE:
         raise ValueError(f'package {104+len(data)} exceeds {MAX_PACKAGE} bytes')
     return data

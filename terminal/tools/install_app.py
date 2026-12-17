@@ -24,7 +24,18 @@ def package(folder):
     actions = manifest.get('actions', {})
     if actions and (not isinstance(actions, dict) or any(not isinstance(k, str) or not k.startswith('action.') for k in actions)):
         raise ValueError('invalid actions')
-    data = body(folder,data)
+    declared = list(dict.fromkeys([x for x in capabilities if x.startswith('action.')] + list(actions)))
+    if len(declared) > 8:
+        raise ValueError('too many actions')
+    metadata = b''
+    if declared:
+        metadata = b'M2\\x02\\x00' + bytes([len(declared)])
+        for action in declared:
+            raw = action.encode('ascii')
+            if len(raw) > 38:
+                raise ValueError('action too long')
+            metadata += bytes([len(raw)]) + raw
+    data = body(folder,data,metadata)
     values = [manifest[k].encode('utf-8') for k in ('id','name','version')]
     if any(not 0 < len(v) < n or b'\0' in v for v,n in zip(values,(48,40,16))):
         raise ValueError('invalid metadata length')

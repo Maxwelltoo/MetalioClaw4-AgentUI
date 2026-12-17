@@ -126,7 +126,12 @@ bool Start(const Script& script, bool inbox=false) {
         RenderRing(StandbyView::IsActive()?0:mode);
     };
 #ifdef METALIO_DEV_SERVER
-    if (package) { host.assets=package->assets; host.assets_size=package->assets_size; }
+    static const char* action_refs[8];
+    if (package) {
+        host.assets=package->assets; host.assets_size=package->assets_size;
+        for (unsigned i=0; i<package->action_count; ++i) action_refs[i]=package->actions[i];
+        host.actions=action_refs; host.action_count=package->action_count;
+    }
     if (inbox) host.voice=[](const char* action,const char* value,const char** text) {
         if (StandbyView::IsActive() || !owner || Navigation::Get().current()!=ScreenId::Terminal || lv_screen_active()!=owner) action="cancel";
         return terminal::SpeechControl(action,value,text);

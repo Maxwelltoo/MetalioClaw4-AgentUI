@@ -44,6 +44,15 @@ static Blob package(const char* id,unsigned char color=0) {
     return b;
 }
 static void install(const Blob& b,bool ok=true) { assert((Install(b.data(),b.size())==nullptr)==ok); }
+static Blob package_v2() {
+    Blob b(104);
+    strcpy(reinterpret_cast<char*>(b.data()),"io.metalio.v2");
+    b[48]='A';b[88]='1';
+    const unsigned char meta[]={ 'M','2',2,0,1,17,'a','c','t','i','o','n','.','s','m','a','r','t','-','h','o','m','e' };
+    b.insert(b.end(),meta,meta+sizeof(meta));
+    b.push_back('a');
+    return b;
+}
 static void restart() {
     for (auto& e:entries) { free(e);e=nullptr; }
     Load();
@@ -80,5 +89,10 @@ int main() {
     install(package("io.metalio.unsynced",5));restart();assert(Copy(2,e) && !e.installed_at);
     blobs["first1"][0]='x';restart();assert(Copy(1,e) && !e.installed_at);
     blobs["first1"].resize(3);restart();assert(Copy(1,e) && !e.installed_at);
+    auto v2=package_v2();
+    install(v2);
+    bool found_v2=false;
+    for (int i=0; i<kSlots; ++i) if (Copy(i,e) && e.v2 && e.action_count==1 && !strcmp(e.actions[0],"action.smart-home")) found_v2=true;
+    assert(found_v2);
     puts("catalog OK: legacy, metadata, failed writes, unsynced clock, cold reload, 64 live updates");
 }
