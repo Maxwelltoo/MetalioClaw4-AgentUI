@@ -67,5 +67,5 @@ t.every(60000,refresh)
 
 1. 测试采集和验证 fixture/schema。用合成成功、错误、缺失样本走一次页面回调和所有按钮。检查文件大小、控件数量与中文截断。不要拿完整 ESP-Claw 额外能力替代板端子集。
 2. 集成人会使用 `terminal/tests/native.sh` 运行原生绑定，对照 `terminal/simulator` 的 Chromium 截图，随后才联调真机。在 `terminal/simulator` 运行 `node preview.mjs ../apps/<slug>/main.lua`，宿主自动选择同目录 fixture 并标为模拟。原生测试可在 `terminal` 目录用已构建的 `session_test apps/<slug>/main.lua` 读取夹具，自动覆盖启动与回调。临时文件放在仓库外。
-   `data.*` 请求单独超时 18 秒，采集脚本上限 12 秒。`action.*` 只能使用 manifest 已声明的动作，参数是紧凑 JSON 且首版最多 96 字节。需要确认的动作必须先 prepare，再用一次性 nonce 和 client token confirm。缓存按 NAS 的本地日期跨日失效，页面下次刷新时才取得新值。按数据源实际采样日期标示同步时间，仅有时分时不要推断为今天。用量统计需区分滚动窗口和自然日。
+   `data.*` 请求单独超时 18 秒，采集脚本上限 12 秒。`action.*` 只能使用 manifest 已声明的动作，参数是紧凑 JSON 且首版最多 96 字节。所有动作必须先 prepare，显示服务端摘要，用户确认后再用一次性 nonce 和 client token confirm。应用 io.metalio.<slug> 只可声明 action.<slug>，Lua 不传 uid 或 name。超时先回读状态，禁止自动重试。参见 terminal/examples/smart-home 和 docs/action-channel-design.md。缓存按 NAS 的本地日期跨日失效，页面下次刷新时才取得新值。按数据源实际采样日期标示同步时间，仅有时分时不要推断为今天。用量统计需区分滚动窗口和自然日。
 3. 返回交付文件、通过和未验证项、Skill 中不能独立推断的内容、改进建议。先报告框架缺口，避免自行增加私有接口。

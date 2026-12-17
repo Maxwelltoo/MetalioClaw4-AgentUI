@@ -3,6 +3,7 @@ import argparse
 import ipaddress
 import subprocess
 import time
+import runpy
 from pathlib import Path
 import serial
 from serial.tools.list_ports import comports
@@ -28,9 +29,10 @@ for folder in [config,lib,unit.parent,cli.parent]:
     folder.mkdir(parents=True,exist_ok=True)
 (config/'key').write_bytes(secrets.token_bytes(32))
 (config/'address').write_text(str(address))
-(lib/'metalio.py').write_bytes(service)
-(lib/'sources.py').write_bytes(sources)
-(lib/'collect.py').write_bytes(collector)
+for name, content in files.items():
+    target = lib/name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
 (lib/'metalio.py').chmod(0o700)
 cli.symlink_to(lib/'metalio.py')
 unit.write_bytes(unit_bytes)
@@ -79,9 +81,9 @@ if __name__=='__main__':
     parser.add_argument('host',nargs='?')
     args=parser.parse_args()
     if args.action=='install':
-        program=''.join(f'{name}={path.read_bytes()!r}\n' for name,path in [
-            ('service',ROOT/'daemon/metalio.py'),('sources',ROOT/'daemon/sources.py'),('collector',ROOT/'terminal/apps/nas-monitor/collect.py'),
-            ('unit_bytes',ROOT/'daemon/metalio.service')])
+        files = runpy.run_path(str(ROOT/'daemon/update.py'))['bundle']()
+        unit = (ROOT/'daemon/metalio.service').read_bytes()
+        program = f'files={files!r}\nunit_bytes={unit!r}\n'
         ssh(args.host,program+SETUP)
         print('User service installed')
     elif args.action=='pair':

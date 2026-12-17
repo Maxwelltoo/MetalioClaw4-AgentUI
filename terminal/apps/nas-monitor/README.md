@@ -4,4 +4,4 @@
 
 应用通过 Linux daemon 的 `data.nas-monitor` 工作。设备收到嵌套 Lua table，采集器只使用固定本地命令，不接受设备传入的路径、命令或参数。旧版 `nas.status` 二进制通道仍保留给 0.3.0 应用，不与新采集器混用。
 
-采集器会读取 CPU、内存、卷、运行时间、systemd 任务数和 Docker 容器列表。Docker 不可用时返回空列表，不能把缺失伪装成零。容器状态限定为 `running`、`exited`、`paused`、`created`、`dead` 或 `unknown`，名称最多 32 字节，状态摘要最多 64 字节。
+采集器会读取 CPU、内存、卷、运行时间、systemd 任务数和 Docker 容器列表。Docker 不可用时省略 container_count，已知为空时返回 0。超过 24 项显示已加载数和总数。单帧超限时先省略较长的状态摘要。容器状态限定为 `running`、`exited`、`paused`、`created`、`dead` 或 `unknown`，名称最多 32 字节，状态摘要最多 64 字节。

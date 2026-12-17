@@ -9,6 +9,7 @@
     "vol2": {"type": "integer", "minimum": 0, "maximum": 100},
     "hours": {"type": "integer", "minimum": 0},
     "jobs": {"type": "integer", "minimum": 0},
+    "container_count": {"type":"integer","minimum":0},
     "containers": {
       "type": "array",
       "maxItems": 24,

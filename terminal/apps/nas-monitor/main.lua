@@ -75,7 +75,12 @@ local function render(d,err)
                     row(i,'','',nil,false)
                 end
             end
-            note:set_text(#list>4 and ((offset+1)..'-'..last..' / '..#list..' 个容器  再点任务翻页') or ('共 '..#list..' 个容器'))
+            note:set_text((offset+1)..'-'..last..' / '..(d.container_count or #list)..' 个容器'..
+                ((d.container_count or 0)>#list and ('  已载入 '..#list..' 个') or '')..
+                (#list>4 and '  再点任务翻页' or ''))
+        elseif d.containers then
+            for i=1,4 do row(i,'','',nil,false) end
+            note:set_text(d.container_count==0 and '暂无容器' or '容器列表不可用')
         else
             local ratio=d.total and d.total>0 and d.running and d.running<=d.total and d.running*100/d.total or nil
             row(1,'容器运行中',display(d.running,'')..' / '..display(d.total,''),ratio)

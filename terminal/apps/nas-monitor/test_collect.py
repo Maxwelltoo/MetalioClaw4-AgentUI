@@ -24,6 +24,16 @@ class ContainerCollect(unittest.TestCase):
         with patch('collect.time.sleep'), patch('collect.os.path.ismount', return_value=False):
             data = collect.sample()
         self.assertEqual(data['containers'], [])
+        self.assertNotIn('container_count', data)
+
+    @patch('collect.lines')
+    def test_payload_budget(self, lines):
+        lines.side_effect = [[str(i)+'x'*40+'\trunning\t'+'y'*64 for i in range(28)], []]
+        with patch('collect.time.sleep'):
+            data = collect.sample()
+        self.assertEqual(data['container_count'], 28)
+        self.assertEqual(len(data['containers']), 24)
+        self.assertLessEqual(len(json.dumps(data, separators=(',', ':')).encode()), 3072)
 
 
 if __name__ == '__main__':
