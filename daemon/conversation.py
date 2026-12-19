@@ -144,6 +144,8 @@ def window(c,ref,start,count=4):
         if len(history)<=512: c.windows[ref]=(seq,history)
     first=len(history) if start==-1 else min(start,len(history)-1)
     result=dict(ref=ref,first=first,total=len(history),blocks=[],roles=[],state=row['state'],op=secrets.token_hex(8))
+    revision=c.unread(ref)
+    if revision: result['revision']=revision
     if ref in c.permissions:
         req=c.permissions[ref]
         result.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64)
@@ -195,8 +197,14 @@ async def command(c,line):
     if line.startswith('part '): return fragment(c,line)
     if line.startswith('window '):
         _,ref,start,*size=line.split(' ')
-        if len(size)>1: raise ValueError('window size')
-        return window(c,ref,int(start),int(size[0]) if size else 4)
+        if len(size)>2: raise ValueError('window size')
+        count=int(size[0]) if size else 4
+        if len(size)==2:
+            # Only a previously displayed tail may acknowledge its own revision.
+            if start!='-1' or not 1<=count<=8 or not re.fullmatch('[0-9a-f]{16}',size[1]):
+                raise ValueError('invalid receipt')
+            c.acknowledge(ref,size[1])
+        return window(c,ref,int(start),count)
     args=line.split(' ',3)
     if args[0]=='create' and len(args)==2:
         op=token(args[1])

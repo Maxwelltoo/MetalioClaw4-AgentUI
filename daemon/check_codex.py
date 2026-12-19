@@ -53,7 +53,12 @@ stream_max_retries = 0
                 try:
                     if n==0:
                         ref=await c.new();sid=c.session(ref)['sid']
-                    else: assert await c.restore(ref)==sid
+                    else:
+                        from inbox import route
+                        assert (await route(c,'list 0'))['unread']==1
+                        query=f'window {ref} -1 8'
+                        assert (await route(c,query))['revision']==revision
+                        assert await c.restore(ref)==sid
                     assert c.prompt(ref,'Return readiness',str(n))
                     assert not c.prompt(ref,'Return readiness',str(n))
                     await asyncio.wait_for(c.tasks[ref],35)
@@ -62,6 +67,16 @@ stream_max_retries = 0
                     assert c.session(ref)['state']=='end_turn'
                     assert [e['body'] for e in records if e['body'] in ('Metalio ','ready')]==['Metalio ','ready']*(n+1)
                     assert sum(e['kind']=='user' for e in records)==n+1
+                    if n==0:
+                        revision=c.unread(ref)
+                        assert revision
+                    else:
+                        latest=await route(c,query+' '+revision)
+                        assert latest['revision']!=revision
+                        for _ in range(2):
+                            assert 'revision' not in await route(c,query+' '+latest['revision'])
+                        assert (await route(c,'list 0'))['unread']==0
+                        print('restart, stale receipt and duplicate receipt passed')
                 finally:
                     await c.stop();c.db.close()
 

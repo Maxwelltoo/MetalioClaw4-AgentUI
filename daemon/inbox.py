@@ -72,13 +72,16 @@ async def route(c,line):
         raise ValueError('command')
     args=line.split(' ')
     if args[0]=='list' and len(args)==2 and args[1].isdigit():
-        rows=c.rows();start=int(args[1])*4
+        rows=c.inbox_rows();start=int(args[1])*4
         items=[]
         for r in rows[start:start+4]:
             first=c.db.execute("SELECT body FROM events WHERE ref=? AND kind='user' ORDER BY seq LIMIT 1",(r['ref'],)).fetchone()
             title=' '.join(first[0].split())[:12] if first else '新会话'
-            items.append(dict(ref=r['ref'],state=r['state'],title=title))
-        return dict(profile=c.profile,more=len(rows)>start+4,rows=items,op=secrets.token_hex(8))
+            items.append(dict(ref=r['ref'],state=r['state'],title=title,unread=bool(r['revision'])))
+        return dict(profile=c.profile,more=len(rows)>start+4,rows=items,op=secrets.token_hex(8),
+                    waiting=sum(r['state']=='waiting' for r in rows),
+                    running=sum(r['state'] in ('running','cancelling') for r in rows),
+                    unread=sum(bool(r['revision']) for r in rows))
     if len(args)==2 and args[0]=='view': return view(c,args[1])
     if len(args)==2 and args[0]=='cancel': c.cancel(args[1])
     elif len(args)==3 and args[0] in ('allow_once','cancel_permission'):

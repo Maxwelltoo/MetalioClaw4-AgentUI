@@ -22,8 +22,12 @@ class Client:
             CREATE INDEX IF NOT EXISTS by_ref ON events(ref,seq);
             CREATE TABLE IF NOT EXISTS creations(op TEXT PRIMARY KEY, ref TEXT);
             CREATE TABLE IF NOT EXISTS turns(op TEXT PRIMARY KEY, ref TEXT);
+            CREATE TABLE IF NOT EXISTS unread(ref TEXT PRIMARY KEY, revision TEXT NOT NULL);
         ''')
-        self.db.execute("UPDATE sessions SET state='interrupted' WHERE profile=? AND cwd=? AND state IN ('running','waiting','cancelling')",(profile,self.cwd))
+        # A lost adapter cannot safely resume an in-flight tool or approval.
+        for row in self.rows():
+            if row['state'] in ('running', 'waiting', 'cancelling'):
+                self.finish(row['ref'], 'interrupted')
         self.rpc, self.live, self.permissions, self.tasks = {}, {}, {}, {}
         self.serial, self.proc, self.reader = 0, None, None
         self.lock = asyncio.Lock()
@@ -31,6 +35,33 @@ class Client:
 
     def rows(self):
         return [dict(row) for row in self.db.execute('SELECT ref,profile,state,touched FROM sessions WHERE profile=? AND cwd=? ORDER BY touched DESC',(self.profile,self.cwd))]
+
+    def inbox_rows(self):
+        return self.db.execute("""
+            SELECT s.ref,s.state,u.revision FROM sessions s LEFT JOIN unread u ON s.ref=u.ref
+            WHERE s.profile=? AND s.cwd=?
+            ORDER BY (s.state='waiting') DESC, (u.revision IS NOT NULL) DESC,
+                     (s.state IN ('running','cancelling')) DESC, s.touched DESC, s.ref
+        """, (self.profile,self.cwd)).fetchall()
+
+    def finish(self, ref, status):
+        # Coalesce notifications per conversation, retaining all turns in events.
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.state(ref, status)
+            self.db.execute('INSERT OR REPLACE INTO unread VALUES(?,?)', (ref,secrets.token_hex(8)))
+            self.db.execute('COMMIT')
+        except BaseException:
+            self.db.execute('ROLLBACK')
+            raise
+
+    def unread(self, ref):
+        row=self.db.execute('SELECT revision FROM unread WHERE ref=?',(ref,)).fetchone()
+        return row[0] if row else None
+
+    def acknowledge(self, ref, revision):
+        self.session(ref)
+        self.db.execute('DELETE FROM unread WHERE ref=? AND revision=?',(ref,revision))
 
     def session(self, ref):
         row=self.db.execute('SELECT * FROM sessions WHERE profile=? AND cwd=? AND ref=?',(self.profile,self.cwd,ref)).fetchone()
@@ -132,8 +163,10 @@ class Client:
                 self.send(id=msg['id'],result={'outcome':{'outcome':'cancelled'}})
                 return
             token=secrets.token_hex(8)
-            timer=asyncio.get_running_loop().call_later(self.ttl,self.decide,ref,token,'cancel')
-            self.permissions[ref]=dict(token=token,id=msg['id'],timer=timer,opts=opts,title=params['toolCall'].get('title','Tool')[:120])
+            loop=asyncio.get_running_loop()
+            deadline=loop.time()+self.ttl
+            timer=loop.call_at(deadline,self.decide,ref,token,'cancel')
+            self.permissions[ref]=dict(token=token,id=msg['id'],timer=timer,deadline=deadline,opts=opts,title=params['toolCall'].get('title','Tool')[:120])
             self.state(ref,'waiting')
             return
         if msg['method']!='session/update' or not ref or ref not in self.tasks: return
@@ -161,11 +194,15 @@ class Client:
         req=self.permissions.get(ref)
         if not req or req['token']!=token or (kind!='cancel' and kind not in req['opts']):
             raise ValueError('invalid permission')
+        # Timers can run late if the event loop was blocked.
+        expired=kind!='cancel' and asyncio.get_running_loop().time()>=req['deadline']
+        if expired: kind='cancel'
         req['timer'].cancel()
         del self.permissions[ref]
         outcome={'outcome':'cancelled'} if kind=='cancel' else dict(outcome='selected',optionId=req['opts'][kind])
         self.send(id=req['id'],result=dict(outcome=outcome))
         self.state(ref,'running')
+        if expired: raise ValueError('expired permission')
 
     async def new(self):
         await self.start()
@@ -194,9 +231,15 @@ class Client:
             if seen[0]!=ref: raise ValueError('operation conflict')
             return False
         if ref in self.tasks: raise ValueError('busy')
-        self.db.execute('INSERT INTO turns VALUES(?,?)',(op,ref))
-        self.state(ref,'running')
-        self.event(ref,'user',text)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.db.execute('INSERT INTO turns VALUES(?,?)',(op,ref))
+            self.state(ref,'running')
+            self.event(ref,'user',text)
+            self.db.execute('COMMIT')
+        except BaseException:
+            self.db.execute('ROLLBACK')
+            raise
         self.tasks[ref]=asyncio.create_task(self.turn(ref,text))
         return True
 
@@ -212,7 +255,7 @@ class Client:
             self.event(ref,'error','ACP unavailable')
         finally:
             if ref in self.permissions: self.decide(ref,self.permissions[ref]['token'],'cancel')
-            self.state(ref,status)
+            self.finish(ref,status)
             self.tasks.pop(ref,None)
 
     def cancel(self,ref):
