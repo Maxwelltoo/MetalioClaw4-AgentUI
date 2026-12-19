@@ -3,8 +3,10 @@ from math import pi, cos, sin
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-SIZE = 64
-S = 4
+# The forecast strip displays exactly 42 px per icon. Supersample the original
+# vector paths here, avoiding a second resampling pass on the device.
+SIZE = 42
+S = 7
 SKY = '#79a6c5'
 MIST = '#d5e8f3'
 SUN = '#ffb242'
