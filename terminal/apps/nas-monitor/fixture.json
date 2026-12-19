@@ -1,1 +1,11 @@
-{"cpu":37,"memory":62,"vol1":71,"hours":18,"jobs":0,"containers":[{"name":"metalio-inbox","state":"running","status":"Up 3 hours"},{"name":"homeassistant","state":"exited","status":"Exited (1) 2 minutes ago"},{"name":"demo-0","state":"running","status":"Up"},{"name":"demo-1","state":"running","status":"Up"},{"name":"demo-2","state":"running","status":"Up"}]}
+{
+  "cpu":37,"memory":62,"vol1":71,"hours":18,"jobs":0,"container_count":6,
+  "containers":[
+    {"name":"demo-cache","state":"running","status":"Up 3 hours (healthy)","mem":"128.5 MiB"},
+    {"name":"demo-export","state":"exited","status":"Exited (1) 2 minutes ago"},
+    {"name":"demo-service-long-name-~00000001","state":"running","status":"Up 12 hours","mem":"1.25 GiB"},
+    {"name":"demo-index","state":"running","status":"Up 2 days"},
+    {"name":"demo-worker","state":"running","status":"Up 1 minute","mem":"0 B"},
+    {"name":"demo-archive","state":"exited","status":"Exited (0) 5 days ago"}
+  ]
+}

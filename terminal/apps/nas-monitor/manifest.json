@@ -1,7 +1,7 @@
 {
   "id": "io.metalio.nas-monitor",
   "name": "NAS 状态",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "entry": "main.lua",
   "capabilities": ["data.nas-monitor"],
   "collector": {"ttl_s": 60},

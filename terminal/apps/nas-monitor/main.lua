@@ -80,7 +80,6 @@ for i=1,4 do
 end
 local list=keep(menu,lv.container(s,{x=34,y=204,w=652,h=370,scroll='vertical'}))
 local spacer=label(nil,0,0,1,1,'',nil,nil,nil,list)
-local empty=label(menu,42,342,636,66,'','body',c.muted,'center')
 local rows,step={},109
 for i=1,5 do
  local r={}
@@ -96,9 +95,17 @@ for i=1,5 do
 end
 panel(details,34,135,652,421)
 local name=label(details,57,156,605,86,'','title')
-local state=label(details,57,253,600,44)
-local hint=label(details,57,316,600,34,'','small',c.muted)
-local status=label(details,57,392,600,146,'','body')
+local state=label(details,57,244,600,44)
+-- The list's empty message and the detail memory line never appear together.
+local metric=label(nil,57,302,606,50,'','title',active)
+local hint=label(details,57,374,600,34,'','small',c.muted)
+local status=label(details,57,414,600,126,'','body')
+local function memory(a)
+ if not a then return '' end
+ if a.state=='running' then return '内存占用    '..(a.mem or '未上报') end
+ if a.state=='unknown' then return '内存占用    未知' end
+ return a.state=='paused' and '内存占用    已暂停采样' or '内存占用    未运行'
+end
 label(details,148,636,483,44,'返回容器列表')
 
 local states={running='运行中',exited='已退出',dead='已失效',paused='已暂停',created='已创建',unknown='未知'}
@@ -140,7 +147,11 @@ local function drawRows()
    r.name:set_pos(48,top+11)
    r.name:set_text(a.name)
    r.status:set_pos(48,top+58)
-   r.status:set_text(a.status or '未上报详情')
+   local sub=a.status or '未上报详情'
+   if a.state=='running' then
+    sub='内存 '..(a.mem or '未上报')..(a.status and '   ·   '..a.status or '')
+   end
+   r.status:set_text(sub)
    r.state:set_pos(469,top+20)
    r.state:set_text(a.label)
    r.state:set_style({text_color=color(a.kind)})
@@ -213,10 +224,14 @@ local function render()
  title:set_text(page==3 and '容器详情' or 'NAS 状态')
  selectTab(overview,page==1)
  selectTab(containers,page==2)
+ metric:show(page==3 or (page==2 and #items==0))
  if page==1 then showHome()
  elseif page==2 then
-  empty:show(#items==0)
-  if #items==0 then empty:set_text(not data and '等待快照' or counts[1]>0 and '此分类暂无容器' or data.container_count==0 and '暂无容器' or '容器列表不可用') end
+  if #items==0 then
+   metric:set_pos(57,342)
+   metric:set_style({font='body',text_color=c.muted,align='center'})
+   metric:set_text(not data and '等待快照' or counts[1]>0 and '此分类暂无容器' or data.container_count==0 and '暂无容器' or '容器列表不可用')
+  end
   if first==0 then
    for _,r in ipairs(rows) do visible(r,false) end
    spacer:set_pos(0,#items>0 and #items*step-10 or 0)
@@ -227,6 +242,10 @@ local function render()
   name:set_text(selected and selected.name or '当前快照中已无此容器')
   state:set_text(selected and (selected.label..'   /   '..selected.state) or '')
   state:set_style({text_color=selected and color(selected.kind) or c.muted})
+  local measured=selected and selected.state=='running' and selected.mem
+  metric:set_pos(57,302)
+  metric:set_style({font='title',text_color=measured and active or c.muted,align='left'})
+  metric:set_text(memory(selected))
   local desc=selected and selected.status or ''
   local note='Docker 原始状态'
   if t.contains(desc,'(unhealthy)') then note='健康检查未通过，可查看服务日志'

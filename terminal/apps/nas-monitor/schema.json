@@ -20,7 +20,8 @@
         "properties": {
           "name": {"type": "string", "maxLength": 32},
           "state": {"enum": ["running", "exited", "paused", "created", "dead", "unknown"]},
-          "status": {"type": "string", "maxLength": 64}
+          "status": {"type": "string", "maxLength": 64},
+          "mem": {"type": "string", "maxLength": 19, "pattern": "^[0-9]{1,8}(\\.[0-9]{1,6})? (B|[kKMGTPE]i?B)$"}
         }
       }
     }
