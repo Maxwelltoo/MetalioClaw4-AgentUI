@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from acp_client import Client
+from agent_catalog import discover
 import conversation
 
 
@@ -37,6 +38,23 @@ def device(data):
     except (OSError,ValueError): return 1,b''
 
 
+def config_summary(options):
+    result=[]
+    for source in options or []:
+        item={k:source[k] for k in ('id','name','currentValue','category','type') if k in source}
+        choices=source.get('options') or []
+        if choices:
+            current=source.get('currentValue')
+            selected=[]
+            for choice in choices:
+                if choice.get('value')==current or len(selected)<12:
+                    selected.append({k:choice[k] for k in ('value','name') if k in choice})
+                if len(selected)>=12 and any(x.get('value')==current for x in selected): break
+            item['options']=selected
+        result.append(item)
+    return result
+
+
 def view(c,ref):
     row=c.session(ref)
     logs=c.db.execute('SELECT kind,body FROM events WHERE ref=? ORDER BY seq DESC LIMIT 32',(ref,)).fetchall()
@@ -52,7 +70,7 @@ def view(c,ref):
     if row['state'] in ('end_turn','cancelled','interrupted'):
         out['stopReason']=row['state']
     if ref in c.options:
-        out['configOptions']=c.options[ref]
+        out['configOptions']=config_summary(c.options[ref])
     if ref in c.permissions:
         req=c.permissions[ref]
         remaining=max(0,int((req['deadline']-asyncio.get_running_loop().time())*1000))
@@ -94,6 +112,12 @@ async def route(c,line):
         material='|'.join(f"{r['ref']}:{r['state']}:{r['revision'] or ''}" for r in rows)
         revision=int.from_bytes(hashlib.sha256(material.encode()).digest()[:8],'big')
         return dict(waiting=waiting,running=running,unread=unread,revision=f'{revision:016x}')
+    if args==['agents']:
+        return {'active': c.profile, 'agents': [{'id': name, 'available': True} for name in discover(Path.home())]}
+    if len(args)==2 and args[0]=='options':
+        c.session(args[1])
+        await c.restore(args[1])
+        return {'ref': args[1], 'profile': c.profile, 'configOptions': config_summary(c.options.get(args[1], []))}
     if len(args)==3 and args[0]=='mode':
         await c.set_mode(args[1],args[2])
         return view(c,args[1])
