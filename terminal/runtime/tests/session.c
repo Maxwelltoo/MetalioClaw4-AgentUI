@@ -81,7 +81,8 @@ static void press_key(lv_obj_t *root, int index) {
     for (int n=0;n<3;n++) {lv_tick_inc(20);lv_timer_handler();}
     CHECK(terminal_bindings_alive());
 }
-static unsigned parts, allowed;
+static unsigned parts, allowed, receipts;
+static bool inbox_offline;
 static bool ask;
 static int op;
 static int reads_home, prepares, confirms;
@@ -108,9 +109,15 @@ static void *remote_begin(const char *name, const char *text, size_t n) {
         CHECK(fixture);
     } else if (!strcmp(name, "agent.inbox")) {
         op = 5;
-        const char *list = "{\"rows\":[{\"ref\":\"abc\",\"title\":\"试验\",\"state\":\"idle\"}]}";
+        const char *list =
+            "{\"waiting\":1,\"unread\":2,\"running\":1,\"more\":true,\"rows\":["
+            "{\"ref\":\"def\",\"title\":\"读取工作区日志\",\"state\":\"waiting\",\"unread\":false},"
+            "{\"ref\":\"abc\",\"title\":\"检查服务状态\",\"state\":\"end_turn\",\"unread\":true},"
+            "{\"ref\":\"ghi\",\"title\":\"分析磁盘用量\",\"state\":\"interrupted\",\"unread\":true},"
+            "{\"ref\":\"jkl\",\"title\":\"整理本周报告\",\"state\":\"running\",\"unread\":false}]}";
         const char *history = "{\"ref\":\"abc\",\"first\":2,\"total\":6,\"roles\":[\"user\",\"agent\",\"user\",\"agent\"],\"blocks\":[\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\"],\"state\":\"end_turn\",\"op\":\"abcdef0123456789\"}";
         const char *raw = !strncmp(text,"list ",5) ? list : history;
+        if (!strcmp(text,"window abc -1 8 0123456789abcdef")) ++receipts;
         if (!strncmp(text,"part ",5)) {
             CHECK(n<=128);
             if (++parts==1) {
@@ -122,6 +129,7 @@ static void *remote_begin(const char *name, const char *text, size_t n) {
         if (ask) raw="{\"ref\":\"abc\",\"token\":\"unique\",\"title\":\"Demo\",\"allow\":true,\"state\":\"waiting\",\"blocks\":[\"a\"],\"first\":0,\"total\":1}";
         fixture = terminal_parse_object(raw, strlen(raw));
         CHECK(fixture);
+        if (!receipts && raw==history) cJSON_AddStringToObject(fixture,"revision","0123456789abcdef");
     } else if (!strcmp(name, "session.send")) {
         CHECK(text && n == 128 && !memcmp(text, "你好", 6));
         op = 1;
@@ -152,6 +160,7 @@ static void *remote_begin(const char *name, const char *text, size_t n) {
 }
 static bool remote_poll(void *job, terminal_snapshot_t *out, const char **error) {
     CHECK(job == &op && !*error && started == ended + 1);
+    if (inbox_offline) { *error="offline"; return true; }
     if (bad_text) memset(out->text, 'x', sizeof(out->text));
     else if (op == 2) strcpy(out->text, "你好🌐");
     if (op == 5) out->object = fixture;
@@ -446,12 +455,14 @@ int main(int argc, char **argv) {
             for(int n=0;n<4;n++){lv_tick_inc(20);lv_timer_handler();}
             lv_obj_t *root=lv_obj_get_child(parent,0);
             lv_obj_t *chat=lv_obj_get_child(root,4);
-            lv_obj_send_event(lv_obj_get_child(root,5),LV_EVENT_CLICKED,NULL);
+            CHECK(ring_mode==3 && strstr(lv_label_get_text(lv_obj_get_child(root,1)),"未读 2"));
+            CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(root,14)),"新回复"));
+            lv_obj_send_event(lv_obj_get_child(root,6),LV_EVENT_CLICKED,NULL);
             for(int n=0;n<5;n++){lv_tick_inc(20);lv_timer_handler();}
             CHECK(terminal_bindings_alive() && lv_obj_get_scroll_y(chat)>0);
             lv_obj_scroll_to_y(chat,60,LV_ANIM_OFF);
             for(int n=0;n<5;n++){lv_tick_inc(300);lv_timer_handler();}
-            CHECK(lv_obj_get_scroll_y(chat)==60);
+            CHECK(lv_obj_get_scroll_y(chat)==60 && !receipts);
             press_key(root,7);
             CHECK(editing && lv_obj_get_x(chat)==34 && lv_obj_get_height(chat)==124);
             CHECK(lv_obj_get_scroll_y(chat)==60);
@@ -492,7 +503,7 @@ int main(int argc, char **argv) {
             CHECK(!strcmp(lv_textarea_get_text(editing),"转写"));
             press_key(root,1);CHECK(!strcmp(speech_state,"armed"));
             press_key(root,5);CHECK(!strcmp(speech_state,"idle"));
-            press_key(root,1);CHECK(!strcmp(speech_state,"armed"));
+            press_key(root,2);CHECK(!strcmp(speech_state,"armed"));
             press_key(root,6);CHECK(!strcmp(speech_state,"idle"));
             press_key(root,7);CHECK(editing);
             char long_message[101];memset(long_message,'m',100);long_message[100]=0;
@@ -503,7 +514,23 @@ int main(int argc, char **argv) {
             press_key(root,7);CHECK(!allowed);
             press_key(root,7);CHECK(allowed==1 && ring_mode==0);
             press_key(root,5);CHECK(!editing);
-            press_key(root,1);CHECK(terminal_bindings_alive());
+            press_key(root,2);CHECK(terminal_bindings_alive());
+            for(int n=0;n<18;n++){lv_tick_inc(155);lv_timer_handler();}
+            CHECK(receipts==1);
+            ask=true;
+            for(int n=0;n<10;n++){lv_tick_inc(155);lv_timer_handler();}
+            CHECK(ring_mode==3);
+            press_key(root,7);CHECK(allowed==1); // First tap of a second, expiring approval
+            inbox_offline=true;
+            for(int n=0;n<10;n++){lv_tick_inc(155);lv_timer_handler();}
+            CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(root,1)),"连接异常"));
+            ask=false; // Service restarted, permission no longer exists.
+            inbox_offline=false;
+            for(int n=0;n<42;n++){lv_tick_inc(155);lv_timer_handler();}
+            lv_obj_update_layout(root);
+            CHECK(terminal_bindings_alive() && lv_obj_get_x(chat)==34 && allowed==1 && receipts==1);
+            press_key(root,7);CHECK(editing && allowed==1);
+            press_key(root,1);
         }
         for (int n = 0; n < 4; ++n) { lv_tick_inc(20); lv_timer_handler(); }
         if (strstr(argv[i], "nas-monitor")) {

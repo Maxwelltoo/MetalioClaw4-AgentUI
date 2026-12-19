@@ -88,13 +88,14 @@ for i=1,4 do
 end
 local knob=label(760,0,36,36,c.text)
 local page,confirm=0
+local reconnect=0
 local composing=false
 local batch,part,sendop
 local function nextpart()
  return 'part '..ref..' '..sendop..' '..(part-1)..' '..(part==#batch and 1 or 0)..' '..batch[part]
 end
 local problem,retry,uncertain,reopen
-local names={idle='在线',running='生成中',waiting='等待授权',end_turn='@check',cancelled='已取消',interrupted='已中断',cancelling='取消中'}
+local names={fresh='新回复',idle='在线',running='生成中',waiting='等待授权',end_turn='@check',cancelled='已取消',interrupted='已中断',cancelling='取消中'}
 local render,fetch
 local voice,result,notice='idle'
 local hints={idle='输入消息',armed='你好小智',recording='录音中 · 最长 15 秒',captured='等待确认',waiting='等待云端',playing='正在朗读',result='转写待追加'}
@@ -165,17 +166,26 @@ local function editor()
 end
 local function status(l,x,y,v)
  local done=v=='end_turn'
- l:set_style({icon=done,font='small',text_color=done and c.green or v=='waiting' and c.warning or v=='running' and c.accent or c.muted})
+ l:set_style({icon=done,font='small',text_color=done and c.green or v=='fresh' and c.accent or v=='waiting' and c.warning or v=='running' and c.accent or c.muted})
  l:set_pos(x+(done and 38 or 0),y+(done and 0 or 8))
  l:set_text(names[v] or v)
 end
 local function overview()
- title:set_text('会话') state:set_text('')
+ title:set_text('会话')
+ local counts=''
+ for i,k in ipairs({'waiting','unread','running'}) do
+  if (d[k] or 0)>0 then counts=counts..({'待授权 ','未读 ','进行中 '})[i]..d[k]..'    ' end
+ end
+ state:set_size(516,46) state:set_text(counts)
+ if (d.waiting or 0)>0 then t.ring('waiting') end
  if #d.rows==0 then body:set_text('暂无会话，点下方加号新建。') end
  for i,r in ipairs(d.rows) do
   local y=150+(i-1)*108
   key(i,34,y,530,94,(r.title or '新会话')..' ',function() ref=r.ref d=nil read(-1) end)
-  status(marks[i],584,y+26,r.state)
+  local v=r.state
+  if r.unread and v=='end_turn' then v='fresh' end
+  status(marks[i],584,y+26,v)
+  if r.unread and (v=='interrupted' or v=='cancelled') then marks[i]:set_style({text_color=c.warning}) end
  end
  foot(5,34,84,'@back',t.exit)
  if page>0 then foot(6,132,96,'@prev',function() list(page-1) end) end
@@ -192,6 +202,7 @@ local function latest()
  elseif not show and actions[8] then buttons[8]:set_pos(760,0) actions[8]=nil end
 end
 local function detail()
+ state:set_size(294,46)
  local running=d.state=='running' or d.state=='cancelling'
  if d.token or running then
   if voice~='idle' then audio('cancel') end
@@ -264,6 +275,11 @@ end
 fetch=function(cmd)
  if busy then return end
  local query=cmd or (ref and 'window '..ref..' '..pos..' 8' or 'list '..page)
+ if not cmd and ref and d and d.revision and not d.token and not problem and not composing
+  and origin and pos==-1 and d.first+#d.blocks==d.total and chat:scroll_remaining()<=12 then
+  query=query..' '..d.revision
+ end
+ local recovering=problem
  busy=true polling=not cmd and d and not problem and not d.token problem=nil
  if not d then render() end
  if cmd then state:set_text('正在提交') end
@@ -277,21 +293,22 @@ fetch=function(cmd)
   if not v then
    if voice=='armed' then audio('cancel') end
    if batch then part=1 cmd=nextpart() end
-   retry=cmd uncertain=cmd~=nil confirm=nil problem=e or '暂不可用' render() return
+   if cmd and d and d.token then cmd=nil end
+   retry=cmd uncertain=cmd~=nil confirm=nil reconnect=0 problem=e or '暂不可用' render() return
   end
   if v.part then part=part+1 fetch(nextpart()) return end
   if batch and cmd then drafts[ref]=nil batch=nil end
   if v.ref and not v.blocks then ref=v.ref pos=-1 origin=nil confirm=nil d=nil fetch() return end
-  if not cmd and ref and origin and chat:scrolling() then return end
-  if not cmd and ref and origin and pos==-1 and chat:scroll_remaining()>36 and not v.token then pos=origin return end
+  if not recovering and not cmd and ref and origin and chat:scrolling() then return end
+  if not recovering and not cmd and ref and origin and pos==-1 and chat:scroll_remaining()>36 and not v.token then pos=origin return end
   if v.ref then ref=v.ref end
   if cmd then resetdraft() pos=-1 origin=nil end
   if v.token~=confirm then confirm=nil end
-  if not cmd and ref and d and not retry and origin==v.first and d.total==v.total and d.state==v.state
+  if not recovering and not cmd and ref and d and not retry and origin==v.first and d.total==v.total and d.state==v.state
     and not v.token and not d.token and d.last==pos and not notice then
    local same=true
    for i=1,8 do if d.blocks[i]~=v.blocks[i] or (d.roles and d.roles[i])~=(v.roles and v.roles[i]) then same=false end end
-   if same then d.op=v.op return end
+   if same then d.op=v.op d.revision=v.revision return end
   end
   v.last=pos
   local edit=reopen and not v.token and v.state~='running' and v.state~='cancelling'
@@ -314,6 +331,10 @@ t.every(150,function()
    if voice=='recording' then queued=nil end
    if notice=='草稿待发送' and not busy then fetch() else render() end
   end
+ end
+ if problem and not busy and not uncertain and tick==0 then
+  reconnect=reconnect+1
+  if reconnect>=5 then fetch() end
  end
  if busy or problem or voice~='idle' and voice~='armed' then return end
  if composing then if not t.keyboard_visible() then fold() end return end
