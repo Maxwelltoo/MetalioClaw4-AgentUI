@@ -3,7 +3,7 @@ from math import pi, cos, sin
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-SIZE = 96
+SIZE = 64
 S = 4
 SKY = '#79a6c5'
 MIST = '#d5e8f3'
@@ -12,7 +12,7 @@ DROP = '#58acf8'
 
 
 def draw(name):
-    im = Image.new('RGBA', (SIZE*S, SIZE*S))
+    im = Image.new('RGBA', (96*S, 96*S))
     paint = ImageDraw.Draw(im)
 
     def circle(x, y, r, colour):
