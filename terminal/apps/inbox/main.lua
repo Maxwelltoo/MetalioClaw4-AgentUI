@@ -81,13 +81,9 @@ local function key(i,x,y,w,h,txt,fn,color)
 end
 local function foot(i,x,w,...) key(i,x,612,w,84,...) end
 local function top(i,x,w,...) key(i,x,72,w,68,...) end
-local marks={}
-for i=1,4 do
- marks[i]=label(760,0,110,44,c.muted)
- marks[i]:set_style({font='small'})
-end
 local knob=label(760,0,36,36,c.text)
 local page,confirm=0
+local settings,options,agentText=false
 local reconnect=0
 local composing=false
 local batch,part,sendop
@@ -164,12 +160,6 @@ local function editor()
   end
  end
 end
-local function status(l,x,y,v)
- local done=v=='end_turn'
- l:set_style({icon=done,font='small',text_color=done and c.green or v=='fresh' and c.accent or v=='waiting' and c.warning or v=='running' and c.accent or c.muted})
- l:set_pos(x+(done and 38 or 0),y+(done and 0 or 8))
- l:set_text(names[v] or v)
-end
 local function overview()
  title:set_text('会话')
  local counts=''
@@ -181,11 +171,9 @@ local function overview()
  if #d.rows==0 then body:set_text('暂无会话，点下方加号新建。') end
  for i,r in ipairs(d.rows) do
   local y=150+(i-1)*108
-  key(i,34,y,530,94,(r.title or '新会话')..' ',function() ref=r.ref d=nil read(-1) end)
+  key(i,34,y,640,94,(r.title or '新会话')..' '..(names[r.state] or r.state),function() ref=r.ref d=nil read(-1) end)
   local v=r.state
   if r.unread and v=='end_turn' then v='fresh' end
-  status(marks[i],584,y+26,v)
-  if r.unread and (v=='interrupted' or v=='cancelled') then marks[i]:set_style({text_color=c.warning}) end
  end
  foot(5,34,84,'@back',t.exit)
  if page>0 then foot(6,132,96,'@prev',function() list(page-1) end) end
@@ -201,6 +189,20 @@ local function latest()
   buttons[8]:set_style({radius=32})
  elseif not show and actions[8] then buttons[8]:set_pos(760,0) actions[8]=nil end
 end
+local function settings_view()
+ title:set_text('设置') state:set_text(d and d.profile or '')
+ body:set_pos(34,150) body:set_text('Agent '..(agentText or '读取中')..'\n当前会话配置')
+ foot(5,34,84,'@back',function() settings=false; render() end)
+ local y=310
+ for i,o in ipairs(options or {}) do
+  if i>4 then break end
+  local v=o.currentValue or ''
+  key(i,34+(i-1)%2*326,y+math.floor((i-1)/2)*88,300,70,(o.name or o.id)..' '..v,function()
+   local n=o.options and o.options[1] and o.options[1].value
+   if n then fetch((o.id=='mode' and 'mode ' or 'config ')..ref..(o.id=='mode' and ' ' or ' '..o.id..' ')..n) end
+  end)
+ end
+end
 local function detail()
  state:set_size(294,46)
  local running=d.state=='running' or d.state=='cancelling'
@@ -210,7 +212,7 @@ local function detail()
  local active=voice~='idle' and voice~='armed'
  local recording=voice=='recording' or voice=='captured'
  t.ring(d.token and 'waiting' or recording and 'recording' or (running or voice=='waiting' or voice=='playing') and 'working' or notice=='语音不可用' and 'error' or 'idle')
- if notice or active or composing or voice=='armed' then state:set_text(notice or (voice=='armed' and '说「你好小智」' or hints[voice])) else status(state,130,84,d.state) end
+ if notice or active or composing or voice=='armed' then state:set_text(notice or (voice=='armed' and '说「你好小智」' or hints[voice])) else state:set_text(names[d.state] or d.state) end
  if composing and not recording then editor() return end
  if recording then
   field:set_pos(760,284) flow(342)
@@ -221,6 +223,7 @@ local function detail()
  end
  local function back() list(page) end
  foot(5,34,84,'@back',back)
+ top(4,520,126,'设置',function() settings=true; fetch('agents') end)
  if d.token then
   body:set_text('工具申请    '..d.title..'\n\n仅限本次操作。详情不明确时请拒绝。')
   foot(6,132,220,'拒绝',function() fetch('cancel_permission '..ref..' '..d.token) end)
@@ -255,7 +258,6 @@ local function detail()
 end
 render=function()
  knob:set_pos(760,0) buttons[6]:set_style({radius=14})
- for _,m in ipairs(marks) do m:set_pos(760,0) end
  state:set_style({icon=false,font='small',text_color=c.muted}) state:set_pos(165,94)
  buttons[8]:set_style({radius=14})
  for i=1,8 do buttons[i]:set_pos(760,0) actions[i]=nil end
@@ -270,7 +272,7 @@ render=function()
   end
   foot(7,344,184,'@retry',function() fetch(retry) end,c.accent) foot(8,542,144,'@cancel',t.exit)
  elseif not d then state:set_text('正在读取')
- elseif ref then detail() else overview() end
+ elseif settings then settings_view() elseif ref then detail() else overview() end
 end
 fetch=function(cmd)
  if busy then return end
@@ -296,6 +298,14 @@ fetch=function(cmd)
    if cmd and d and d.token then cmd=nil end
    retry=cmd uncertain=cmd~=nil confirm=nil reconnect=0 problem=e or '暂不可用' render() return
   end
+  if cmd=='agents' and settings then
+   local a={}
+   for _,x in ipairs(v.agents or {}) do a[#a+1]=x.id end
+   agentText=table.concat(a,' / ')
+   fetch('options '..ref) return
+  end
+  if cmd and cmd:sub(1,8)=='options ' and settings then options=v.configOptions or {}; render(); return end
+  if settings and cmd~='agents' then fetch('options '..ref) return end
   if v.part then part=part+1 fetch(nextpart()) return end
   if batch and cmd then drafts[ref]=nil batch=nil end
   if v.ref and not v.blocks then ref=v.ref pos=-1 origin=nil confirm=nil d=nil fetch() return end
