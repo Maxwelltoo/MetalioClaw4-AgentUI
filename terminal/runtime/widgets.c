@@ -19,8 +19,8 @@ extern const lv_font_t *terminal_icon_font(void);
 extern const lv_font_t *terminal_font(int index);
 
 #define OBJ_META "terminal.widget"
-enum { MAX_WIDGETS = 36 };
-typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER, IMAGE, BAR } kind_t;
+enum { MAX_WIDGETS = 76 };
+typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER, IMAGE, BAR, ARC } kind_t;
 typedef struct {
     lv_obj_t *obj, *text;
     kind_t kind;
@@ -37,6 +37,7 @@ static struct {
     unsigned count;
     size_t image_bytes;
     bool initialized, loaded, expired;
+    int left, right;
     void (*keyboard)(lv_obj_t *, bool);
     void (*enqueue)(int);
     void (*on_delete)(void);
@@ -70,6 +71,22 @@ static void clicked(lv_event_t *event)
     if (!ui.expired && ui.loaded && w->click != LUA_NOREF) ui.enqueue(w->click);
 }
 
+static void swipe(lv_event_t *e)
+{
+    lv_indev_t *dev = lv_event_get_indev(e);
+    if (!dev || ui.expired || !ui.loaded) return;
+    lv_dir_t dir = lv_indev_get_gesture_dir(dev);
+    int ref = dir == LV_DIR_LEFT ? ui.left : dir == LV_DIR_RIGHT ? ui.right : 0;
+    if (ref) {
+        lv_indev_wait_release(dev);
+        ui.enqueue(ref);
+    }
+}
+static void scrolled(lv_event_t *e)
+{
+    widget_t *w = lv_event_get_user_data(e);
+    if (!ui.expired && ui.loaded) ui.enqueue(-w->click);
+}
 static widget_t *check(lua_State *L)
 {
     widget_t *w = *(widget_t **)luaL_checkudata(L, 1, OBJ_META);
@@ -238,6 +255,7 @@ static int progress(lua_State *L, int index)
 static int set_value(lua_State *L)
 {
     widget_t *w = check(L);
+    if (w->kind == ARC) { lv_arc_set_value(w->obj,progress(L,2)); return ok(L); }
     if (w->kind != BAR) return luaL_error(L,"expected bar");
     lv_bar_set_value(w->obj, progress(L,2), LV_ANIM_OFF);
     return ok(L);
@@ -264,7 +282,7 @@ static int make_widget(lua_State *L, kind_t kind)
         lua_pop(L, 1);
     }
     int value = 0;
-    if (kind == BAR) {
+    if (kind == BAR || kind == ARC) {
         if (xywh[2] == LV_SIZE_CONTENT || xywh[3] == LV_SIZE_CONTENT)
             return luaL_error(L,"bar requires width and height");
         lua_getfield(L,2,"value");
@@ -283,6 +301,7 @@ static int make_widget(lua_State *L, kind_t kind)
     lv_obj_t *obj = kind == CONTAINER ? lv_obj_create(parent->obj) :
                     kind == IMAGE ? lv_image_create(parent->obj) :
                     kind == BAR ? lv_bar_create(parent->obj) :
+                    kind == ARC ? lv_arc_create(parent->obj) :
                     kind == TEXTAREA ? lv_textarea_create(parent->obj) :
                     kind == BUTTON ? lv_button_create(parent->obj) : lv_label_create(parent->obj);
     if (!obj) return luaL_error(L, "widget allocation failed");
@@ -299,6 +318,9 @@ static int make_widget(lua_State *L, kind_t kind)
         lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_ACTIVE);
     }
     if (kind == BUTTON) terminal_style_button(obj);
+    if (kind == LABEL || kind == BAR || kind == ARC || kind == IMAGE)
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    if (kind == BUTTON || kind == CONTAINER) lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_set_style_text_font(obj, lv_obj_get_style_text_font(parent->obj, LV_PART_MAIN), 0);
     lv_obj_set_pos(obj, xywh[0], xywh[1]);
     lv_obj_set_size(obj, xywh[2], xywh[3]);
@@ -307,6 +329,17 @@ static int make_widget(lua_State *L, kind_t kind)
         w->icon = kind == BUTTON;
     }
     if (kind == CONTAINER) return 1;
+    if (kind == ARC) {
+        lv_obj_remove_style(obj,NULL,LV_PART_KNOB);
+        lv_arc_set_rotation(obj,135);
+        lv_arc_set_bg_angles(obj,0,270);
+        lv_arc_set_range(obj,0,100);
+        lv_arc_set_value(obj,value);
+        lv_obj_set_style_arc_width(obj,12,LV_PART_MAIN);
+        lv_obj_set_style_arc_width(obj,12,LV_PART_INDICATOR);
+        lv_obj_set_style_pad_all(obj,0,LV_PART_INDICATOR);
+        return 1;
+    }
     if (kind == IMAGE) { image_source(L,w,text); return 1; }
     if (kind == BAR) {
         lv_bar_set_range(obj,0,100);
@@ -335,6 +368,25 @@ static int make_widget(lua_State *L, kind_t kind)
         lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
     }
     return 1;
+}
+static int arc_new(lua_State *L) { return make_widget(L, ARC); }
+static int show(lua_State *L)
+{
+    widget_t *w=check(L);
+    if (w->kind==SCREEN) return luaL_error(L,"use screen:load");
+    luaL_checktype(L,2,LUA_TBOOLEAN);
+    if (lua_toboolean(L,2)) lv_obj_remove_flag(w->obj,LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(w->obj,LV_OBJ_FLAG_HIDDEN);
+    return ok(L);
+}
+static int scale_image(lua_State *L)
+{
+    widget_t *w=check(L);
+    lua_Integer scale=luaL_checkinteger(L,2);
+    if (w->kind!=IMAGE || scale<32 || scale>1024) return luaL_error(L,"invalid image scale");
+    lv_image_set_pivot(w->obj,0,0);
+    lv_image_set_scale(w->obj,(uint32_t)scale);
+    return ok(L);
 }
 static int image_new(lua_State *L) { return make_widget(L, IMAGE); }
 static int bar_new(lua_State *L) { return make_widget(L, BAR); }
@@ -438,12 +490,26 @@ static int scroll_to_bottom(lua_State *L) { return scroll_position(L, true); }
 static int on(lua_State *L)
 {
     widget_t *w = check(L);
-    if (strcmp(luaL_checkstring(L, 2), "clicked") || w->kind != BUTTON || w->click != LUA_NOREF)
-        return luaL_error(L, "one clicked callback per button");
+    const char *event=luaL_checkstring(L,2);
+    if (w->kind==SCREEN && (!strcmp(event,"left") || !strcmp(event,"right"))) {
+        int *ref = !strcmp(event,"left") ? &ui.left : &ui.right;
+        if (*ref) return luaL_error(L,"duplicate gesture");
+        luaL_checktype(L,3,LUA_TFUNCTION);
+        if (!ui.left && !ui.right) {
+            lv_obj_remove_flag(w->obj,LV_OBJ_FLAG_GESTURE_BUBBLE);
+            if (!lv_obj_add_event_cb(w->obj,swipe,LV_EVENT_GESTURE,NULL)) return luaL_error(L,"gesture allocation failed");
+        }
+        lua_pushvalue(L,3);
+        *ref=luaL_ref(L,LUA_REGISTRYINDEX);
+        lua_pushinteger(L,*ref); return 1;
+    }
+    bool scroll=w->kind==CONTAINER && !strcmp(event,"scroll");
+    if ((!scroll && (strcmp(event,"clicked") || w->kind!=BUTTON)) || w->click!=LUA_NOREF)
+        return luaL_error(L,"invalid or duplicate event");
     luaL_checktype(L, 3, LUA_TFUNCTION);
     lua_pushvalue(L, 3);
     w->click = luaL_ref(L, LUA_REGISTRYINDEX);
-    if (!lv_obj_add_event_cb(w->obj, clicked, LV_EVENT_CLICKED, w))
+    if (!lv_obj_add_event_cb(w->obj, scroll ? scrolled : clicked, scroll ? LV_EVENT_SCROLL : LV_EVENT_CLICKED, w))
         return luaL_error(L, "click listener allocation failed");
     lua_pushinteger(L, w->click);
     return 1;
@@ -459,6 +525,10 @@ static int set_style(lua_State *L)
         if (!lua_isnil(L, -1)) {
             lua_Integer v = luaL_checkinteger(L, -1);
             if (v < 0 || v > (i < 2 ? 0xffffff : 255)) return luaL_error(L, "style range");
+            if (w->kind==ARC && i<2) {
+                lv_obj_set_style_arc_color(w->obj,lv_color_hex(v),i ? LV_PART_INDICATOR : LV_PART_MAIN);
+                lua_pop(L,1); continue;
+            }
             if (i == 0) lv_obj_set_style_bg_color(w->obj, lv_color_hex(v), 0);
             if (i == 1 && w->kind == BAR) lv_obj_set_style_bg_color(w->obj,lv_color_hex(v),LV_PART_INDICATOR);
             else if (i == 1) lv_obj_set_style_text_color(w->text ? w->text : w->obj, lv_color_hex(v), 0);
@@ -467,6 +537,18 @@ static int set_style(lua_State *L)
             if (i == 3 && w->kind == BAR) lv_obj_set_style_radius(w->obj,v,LV_PART_INDICATOR);
         }
         lua_pop(L, 1);
+    }
+    if (w->kind==LABEL) {
+        lua_getfield(L,2,"align");
+        if (!lua_isnil(L,-1)) {
+            static const char *const align[]={"left","center","right",NULL};
+            const lv_text_align_t values[]={LV_TEXT_ALIGN_LEFT,LV_TEXT_ALIGN_CENTER,LV_TEXT_ALIGN_RIGHT};
+            lv_obj_set_style_text_align(w->obj,values[luaL_checkoption(L,-1,NULL,align)],0);
+        }
+        lua_pop(L,1);
+        lua_getfield(L,2,"ellipsis");
+        if (!lua_isnil(L,-1)) lv_label_set_long_mode(w->obj,lua_toboolean(L,-1) ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
+        lua_pop(L,1);
     }
     bool refresh = false;
     lua_getfield(L,2,"icon");
@@ -480,7 +562,7 @@ static int set_style(lua_State *L)
     lua_pop(L,1);
     lua_getfield(L,2,"font");
     if (!lua_isnil(L,-1)) {
-        static const char *const fonts[] = {"small","body","title","large",NULL};
+        static const char *const fonts[] = {"small","body","title","large","number",NULL};
         const lv_font_t *font = terminal_font(luaL_checkoption(L,-1,NULL,fonts));
         if (font) {
             if (w->kind != LABEL) lv_obj_set_style_text_font(w->obj,font,0);
@@ -495,7 +577,7 @@ static int set_style(lua_State *L)
     return ok(L);
 }
 static const luaL_Reg methods[] = {
-    {"set_value", set_value}, {"set_src", set_src},
+    {"show",show}, {"scale",scale_image}, {"set_value", set_value}, {"set_src", set_src},
     {"set_style", set_style}, {"get_text", get_text}, {"focus", focus},
     {"set_pos", set_pos}, {"set_size", set_size}, {"set_text", set_text},
     {"text_width", text_width}, {"height", height}, {"content_height", content_height}, {"scrolling", scrolling},
@@ -504,7 +586,7 @@ static const luaL_Reg methods[] = {
     {"load", load_screen}, {"on", on}, {NULL, NULL}
 };
 static const luaL_Reg ui_api[] = {
-    {"image", image_new}, {"bar", bar_new},
+    {"arc",arc_new}, {"image", image_new}, {"bar", bar_new},
     {"init", init}, {"create_screen", create_screen}, {"label", label_new},
     {"button", button_new}, {"textarea", textarea_new}, {"container", container_new}, {NULL, NULL}
 };

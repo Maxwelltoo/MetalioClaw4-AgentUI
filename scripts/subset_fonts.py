@@ -47,7 +47,7 @@ def subset(source, target, corpus):
 
 if __name__ == '__main__':
     source, target = map(Path, sys.argv[1:3])
-    corpus = set(range(32,127)) | set(map(ord,'年月日星期一二三四五六周上午下午：，。！？、…'))
+    corpus = set(range(32,127)) | set(map(ord,'年月日星期一二三四五六周上午下午°：，。！？、…'))
     for path in map(Path,sys.argv[3:]):
         for literal in re.findall(r'"([^"\n]*)"', path.read_text(encoding='utf8',errors='ignore')):
             corpus.update(map(ord,literal))

@@ -55,6 +55,9 @@ static void limit(lua_State *L, lua_Debug *debug)
 static void enqueue(int ref)
 {
     if (app.closing || app.exit_requested || app.queued == MAX_EVENTS) return;
+    // A negative reference marks a viewport notification. Collapse superseded frames only.
+    if (ref<0) for (unsigned i=0;i<app.queued;i++)
+        if (app.events[(app.head+i)%MAX_EVENTS]==ref) return;
     app.events[(app.head + app.queued) % MAX_EVENTS] = ref;
     ++app.queued;
 }
@@ -315,7 +318,39 @@ static int contains(lua_State *L)
     lua_pushboolean(L,strstr(text,part)!=NULL);
     return 1;
 }
+// Parse a trailing ASCII percentage, never a number in the window name.
+static int percent(lua_State *L)
+{
+    size_t n;
+    const char *p=luaL_checklstring(L,1,&n);
+    if (n>=2 && n<=256 && p[n-1]=='%') {
+        size_t begin=n-1;
+        while (begin && p[begin-1]!=' ') --begin;
+        size_t i=begin;
+        unsigned v=0;
+        while (i<n-1 && p[i]>='0' && p[i]<='9' && v<=100) v=v*10+(p[i++]-'0');
+        bool valid=i>begin && v<=100;
+        if (i<n-1 && p[i]=='.') {
+            ++i; valid=valid && i<n-1;
+            for (;i<n-1;i++) if (p[i]<'0' || p[i]>'9' || (v==100 && p[i]!='0')) valid=false;
+        }
+        if (valid && i==n-1) {lua_pushinteger(L,v);return 1;}
+    }
+    lua_pushnil(L); return 1;
+}
+// The collector emits signed integral lows and highs in the form "16 ~ 25 C".
+static int temperatures(lua_State *L)
+{
+    size_t n; const char *p=luaL_checklstring(L,1,&n);
+    int lo,hi,used=0;
+    if (n<=24 && sscanf(p,"%4d ~ %4d C%n",&lo,&hi,&used)==2 && used==(int)n &&
+        lo>=-100 && hi<=100 && lo<=hi) {
+        lua_pushinteger(L,lo);lua_pushinteger(L,hi);return 2;
+    }
+    lua_pushnil(L);return 1;
+}
 static const luaL_Reg terminal_api[] = {
+    {"percent",percent}, {"temperatures",temperatures},
     {"theme",theme}, {"ring",set_ring}, {"keyboard_visible",keyboard_visible}, {"contains",contains},
     {"fits", fits},
     {"voice", voice},
@@ -355,7 +390,7 @@ static void release_job(void)
 static int dispatch(lua_State *L)
 {
     if (app.queued) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, app.events[app.head]);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, abs(app.events[app.head]));
         app.head = (app.head + 1) % MAX_EVENTS;
         --app.queued;
         lua_call(L, 0, 0);

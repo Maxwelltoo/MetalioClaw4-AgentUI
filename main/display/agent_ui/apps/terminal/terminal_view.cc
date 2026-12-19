@@ -111,7 +111,7 @@ bool Start(const Script& script, bool inbox=false) {
         switch (index) {
             case 0: return fonts::Small();
             case 2: return fonts::MediumBold();
-            case 3: return fonts::LargeBold();
+            case 3: case 4: return fonts::LargeBold();
             default: return fonts::Medium();
         }
     };
@@ -309,6 +309,20 @@ void Snapshot(bool include_bar) {
     Finish(true, "RGB565LE");
 }
 
+static lv_obj_t* ButtonAt(lv_obj_t* parent, const lv_point_t& pt) {
+    for (int i=static_cast<int>(lv_obj_get_child_count(parent))-1;i>=0;--i) {
+        auto* obj=lv_obj_get_child(parent,i);
+        if (lv_obj_has_flag(obj,LV_OBJ_FLAG_HIDDEN) || lv_obj_has_state(obj,LV_STATE_DISABLED)) continue;
+        lv_area_t bounds;
+        lv_obj_get_coords(obj,&bounds);
+        if (pt.x<bounds.x1 || pt.x>bounds.x2 || pt.y<bounds.y1 || pt.y>bounds.y2) continue;
+        if (lv_obj_check_type(obj,&lv_button_class) || lv_obj_check_type(obj,&lv_textarea_class)) {
+            if (lv_obj_hit_test(obj,&pt)) return obj;
+        } else if (auto* hit=ButtonAt(obj,pt)) return hit;
+    }
+    return nullptr;
+}
+
 bool Click(int x, int y) {
     if (!Visible() || !Present() || x < 0 || y < 0 || x >= 720 || y >= 720) return false;
     lv_obj_update_layout(owner);
@@ -318,14 +332,8 @@ bool Click(int x, int y) {
     lv_point_t pt{x, y};
     auto* page = lv_obj_get_child(owner, 0);
     if (!page) return false;
-    for (int i = static_cast<int>(lv_obj_get_child_count(page)) - 1; i >= 0; --i) {
-        auto* obj = lv_obj_get_child(page, i);
-        if ((lv_obj_check_type(obj, &lv_button_class) || lv_obj_check_type(obj, &lv_textarea_class)) && !lv_obj_has_state(obj, LV_STATE_DISABLED) &&
-            !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) && lv_obj_hit_test(obj, &pt)) {
-            return lv_obj_send_event(obj, LV_EVENT_CLICKED, nullptr) == LV_RESULT_OK;
-        }
-    }
-    return false;
+    auto* button=ButtonAt(page,pt);
+    return button && lv_obj_send_event(button,LV_EVENT_CLICKED,nullptr)==LV_RESULT_OK;
 }
 
 void Release() {

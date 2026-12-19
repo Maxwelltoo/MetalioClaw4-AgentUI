@@ -233,6 +233,55 @@ static void test_scroll(lv_obj_t *parent, const terminal_host_t *host) {
     lv_tick_inc(20); lv_timer_handler();
     CHECK(!terminal_bindings_alive() && !*terminal_bindings_error() && !blocks && !lv_obj_get_child_count(parent));
 }
+static lv_indev_data_t pointer;
+static void read_pointer(lv_indev_t *dev, lv_indev_data_t *data) {
+    (void)dev;
+    data->point=pointer.point;
+    data->state=pointer.state;
+}
+static void drag(int x, int y, int dx, int dy) {
+    for (int i=0; i<=6; ++i) {
+        pointer.point=(lv_point_t){x+i*dx, y+i*dy};
+        pointer.state=i<6 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        lv_tick_inc(35);
+        lv_timer_handler();
+    }
+    for (int i=0;i<5;i++) {lv_tick_inc(20);lv_timer_handler();}
+    CHECK(terminal_bindings_alive() && !*terminal_bindings_error());
+}
+static void test_pointer(lv_obj_t *parent, const terminal_host_t *host) {
+    const char script[] =
+        "local l=require('lvgl');l.init();local s=l.create_screen();"
+        "local v=l.container(s,{x=0,y=0,w=240,h=160,scroll='vertical'});"
+        "local b=l.button(v,{x=0,y=0,w=230,h=150,text='row'});"
+        "l.label(v,{y=460,w=1,h=1,text=''});local out=l.label(s,{y=170,text=''});"
+        "local seq='';local function add(c) seq=seq..c;out:set_text(seq) end;"
+        "b:on('clicked',function() add('C') end);"
+        "s:on('left',function() add('L') end);s:on('right',function() add('R') end);s:load()";
+    CHECK(terminal_bindings_start(parent,script,strlen(script),host,NULL,0));
+    lv_obj_update_layout(parent);
+    lv_obj_t *root=lv_obj_get_child(parent,0), *out=lv_obj_get_child(root,1);
+    lv_indev_t *dev=lv_indev_create();
+    lv_indev_set_type(dev,LV_INDEV_TYPE_POINTER);
+    // Use the timer-driven read path used by the board, one sample per tick.
+    lv_indev_set_read_cb(dev,read_pointer);
+    drag(185,80,-20,0);
+    drag(60,80,20,0);
+    drag(100,80,0,0);
+    drag(100,130,0,-15);
+    CHECK(!strcmp(lv_label_get_text(out),"LRC"));
+    lv_obj_t *viewport=lv_obj_get_child(root,0);
+    CHECK(lv_obj_get_scroll_y(viewport)>0);
+    // LVGL's throw animation retains the input device until inertia ends.
+    for (int i=0;i<100 && lv_obj_is_scrolling(viewport);i++) {
+        lv_tick_inc(35);
+        lv_timer_handler();
+    }
+    CHECK(!lv_obj_is_scrolling(viewport));
+    lv_indev_delete(dev);
+    terminal_bindings_stop();
+    CHECK(!blocks);
+}
 int main(int argc, char **argv) {
     lv_init();
     lv_display_t *d = lv_display_create(320, 240);
@@ -300,6 +349,19 @@ int main(int argc, char **argv) {
     CHECK(!blocks);
     const terminal_remote_t remote = {subscribe, remote_begin, remote_poll, remote_release};
     host.remote = &remote;
+    const char polish[] =
+        "local l,t=require('lvgl'),require('terminal');l.init();local s=l.create_screen();"
+        "assert(t.percent('5h 99.9%')==99 and t.percent('100%')==100 and not t.percent('7d 101%'));"
+        "assert(not t.percent('no data') and not t.percent('7d 100.1%'));"
+        "local a,b=t.temperatures('-18 ~ 1 C');assert(a==-18 and b==1 and not t.temperatures('bad'));"
+        "local x=l.arc(s,{w=80,h=80,value=1});x:set_value(78);x:show(false);x:show(true);"
+        "local v=l.container(s,{w=200,h=80,scroll='vertical'});"
+        "l.label(v,{w=160,y=350,h=32,text='anchor'}):set_style({align='right',ellipsis=true});"
+        "v:on('scroll',function() assert(v:scroll_y()==82);t.exit() end);"
+        "s:on('left',function() end);s:on('right',function() end);s:load();v:scroll_to(81);v:scroll_to(82)";
+    CHECK(terminal_bindings_start(parent,polish,strlen(polish),&host,NULL,0));
+    lv_tick_inc(30);lv_timer_handler();CHECK(!blocks && !*terminal_bindings_error());
+    test_pointer(parent, &host);
     test_scroll(parent, &host);
     test_remote(parent, &host);
     host.keyboard=keyboard;host.keyboard_visible=keyboard_visible;host.ring=ring;
@@ -446,7 +508,7 @@ int main(int argc, char **argv) {
         for (int n = 0; n < 4; ++n) { lv_tick_inc(20); lv_timer_handler(); }
         if (strstr(argv[i], "nas-monitor")) {
             for (int n = 0; n < 3; ++n) {
-                lv_tick_inc(1050); lv_timer_handler();
+                lv_tick_inc(60000); lv_timer_handler();
                 lv_tick_inc(20); lv_timer_handler();
             }
             CHECK(nas_requests == 4);
