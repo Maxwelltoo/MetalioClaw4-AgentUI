@@ -49,10 +49,43 @@ class Tests(unittest.TestCase):
         d = sample(dict(model='private-alias'), *(dict(model=f'glm-{n}', cost_usd=n) for n in range(8)),
                    line='private* 5h 0% 7d 82% | private 5h 98% 7d 110% 30d 82%')
         self.assertEqual((d['peak_5h'], d['seen_5h'], d['peak_7d'], d['seen_7d']), (98, 2, 82, 1))
-        self.assertEqual(len(d['models']), 4)
+        self.assertEqual(len(d['models']), 9)
         self.assertNotIn('private', json.dumps(d))
         self.assertLess(len(json.dumps(d).encode()), 3072)
         self.assertEqual(collect.quotas('5h ∞ 7d --'), {})
+
+    def test_counts_and_weighted_hit_rate(self):
+        d = sample({}, dict(input_tokens=0, cache_read_tokens=12, cache_write_tokens=0))
+        self.assertEqual(d['usage'], dict(input='20', output='16', read='27', write='3', hit='54.0%'))
+        self.assertNotIn('hit', sample(dict(input_tokens=0, cache_write_tokens=0, cache_read_tokens=0))['usage'])
+        self.assertNotIn('hit', sample(dict(input_tokens=''))['usage'])
+        self.assertEqual(sample(dict(output_tokens=''))['usage']['hit'], '39.5%')
+
+    def test_public_models(self):
+        d = sample(*(dict(served_model=n) for n in ('ab-minimax-m4','gemini-4-neon',
+                    'qwen/qwen3.8-27b','deepseek-v4.1-flash','grok-4.7@500k',
+                    'private-a','private-b','deepseek/deepseek-v4.1-flash')))
+        self.assertEqual(d['model_count'],7)
+        self.assertEqual(d['models'][0]['name'], 'deepseek-v4.1-flash')
+        self.assertEqual(d['models'][0]['calls'],2)
+        self.assertNotIn('private', json.dumps(d))
+        self.assertEqual(sum('未识别' in v['name'] for v in d['models']),2)
+
+    def test_budget(self):
+        for count, accounts, windows in [(16,11,3),(88,24,32),(40,0,0)]:
+            d = sample(*(dict(model=f'glm-{i}',cost_usd='') for i in range(count)))
+            d.update(collect.subscriptions([dict(agent='codex', windows=[dict(used=2)]*windows)]*accounts))
+            raw=collect.encode(d)
+            data=json.loads(raw)
+            self.assertLessEqual(len(raw),3072)
+            self.assertLessEqual(collect.nodes(data),160)
+            self.assertEqual(data['model_count'],count)
+            self.assertEqual(data['total']['calls'],count)
+            self.assertEqual(len({len(data[k]) for k in ('names','costs','calls','tokens')}),1)
+            self.assertEqual(data['partial'], (1<<len(data['names']))-1)
+            if count==16:
+                self.assertEqual(len(data['names']),count)
+                self.assertEqual(len(data['accounts']),accounts)
 
     def test_invalid(self):
         for row in (dict(cost_usd='NaN'), dict(output_tokens=-2), dict(time='invalid')):
@@ -80,6 +113,6 @@ class Tests(unittest.TestCase):
         schema = json.loads(Path('schema.json').read_text())
         Validator.check_schema(schema)
         validator = Validator(schema)
-        for d in (json.loads(Path('fixture.json').read_text()), sample(), sample({}, line='5h 0%')):
+        for d in (json.loads(Path('fixture.json').read_text()), sample(), sample({}, line='5h 0%'),json.loads(collect.encode(sample({})))):
             validator.validate(d)
             self.assertFalse(validator.is_valid(d | {'simulated': True}))

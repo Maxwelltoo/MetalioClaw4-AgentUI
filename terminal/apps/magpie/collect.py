@@ -93,6 +93,61 @@ def quotas(line):
     return result
 
 
+# A routing prefix is not part of a public model ID. Never echo arbitrary aliases.
+MODEL = re.compile(
+    r'(?:gpt|claude|gemini|deepseek|kimi|qwen[0-9]?|glm|o[134]|grok|minimax|mistral|llama|mimo)'
+    r'(?:[-. _@](?:[0-9]{1,4}[bkm]?|20[0-9]{6}|sonnet|opus|haiku|mini|nano|codex|flash|pro|lite|'
+    r'[vrkm][0-9]|chat|reasoner|turbo|preview|fast|thinking|high|low|max|astra|neon|hydrogen|helium|'
+    r'sol|build|plus|instruct|latest|exp|vision|image|coder|medium|xhigh|auto|free))*')
+
+
+def public_name(value):
+    name = value.strip().lower().rsplit('/', 1)[-1]
+    name = re.sub(r'^[a-z]{2}-(?=minimax-|deepseek-)', '', name)
+    if len(name) <= 64 and MODEL.fullmatch(name):
+        return name
+
+
+def breakdown(counts):
+    result = {k: compact(n) for k, n in zip(('input', 'output', 'read', 'write'), counts) if n is not None}
+    fresh, _, read, write = counts
+    if None not in (fresh, read, write) and fresh + read + write:
+        result['hit'] = f'{100 * read / (fresh + read + write):.1f}%'
+    return result
+
+
+def nodes(v):
+    if isinstance(v, dict):
+        return 1 + sum(map(nodes, v.values()))
+    if isinstance(v, list):
+        return 1 + sum(map(nodes, v))
+    return 1
+
+
+def encode(data):
+    # Keep totals over the entire ledger. The UI identifies any partial lists.
+    models = data.pop('models')
+    data['trend'] = [v.get('usd', '--') for v in data['trend']]
+    # Store columns in lockstep. An unpriced row is distinct from a zero cost.
+    while True:
+        data['names'] = [v['name'] for v in models]
+        data['calls'] = [v['calls'] for v in models]
+        data['costs'] = [v.get('usd', '--') for v in models]
+        data['tokens'] = [v.get('tokens', '--') for v in models]
+        data['partial'] = sum(1 << i for i,v in enumerate(models[:31]) if v.get('missing'))
+
+        raw = json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+        if len(raw) <= 3072 and nodes(data) <= 160:
+            return raw
+        accounts = data.get('accounts', [])
+        if accounts and (len(models) <= 12 or nodes(accounts) > 80):
+            accounts.pop()
+        elif models:
+            models.pop()
+        else:
+            raise ValueError
+
+
 def summarize(text, line, now):
     reader = csv.DictReader(io.StringIO(text), strict=True)
     if not REQUIRED.issubset(reader.fieldnames or []):
@@ -100,6 +155,8 @@ def summarize(text, line, now):
     total, models = Part(), defaultdict(Part)
     bins = [Part() for _ in range(4)]
     failed = 0
+    sums = [0] * len(TOKENS)
+    aliases = {}
     for row in reader:
         if None in row or None in row.values() or total.rows >= 2147483647:
             raise ValueError
@@ -118,17 +175,29 @@ def summarize(text, line, now):
         if any(n is not None and n < 0 for n in counts):
             raise ValueError
         tokens = sum(counts) if None not in counts else None
+        sums = [a+b if a is not None and b is not None else None for a,b in zip(sums, counts)]
         name = row.get('served_model') or row['model']
-        # Only pass public model families and numeric versions, never arbitrary aliases.
-        match = re.fullmatch(r'(gpt|claude|gemini|deepseek|kimi|qwen|glm|o[134]|grok)(?:[-. ](?:[0-9]{1,4}|sonnet|opus|haiku|mini|nano|codex|flash|pro|lite|v[0-9]|r[0-9]|k[0-9]|chat|reasoner|turbo|preview|fast|thinking|high|low|max|astra))*', name.lower())
-        model = name.lower()[:18] if match else '其他模型'
+        model = public_name(name)
+        if not model:
+            model = aliases.setdefault(name, f'未识别型号 {len(aliases)+1:02}')
         for part in (total, models[model], bins[min(3, int(age // 21600))]):
             part.add(final, cost, tokens)
-    top = sorted(models, key=lambda k: (models[k].cost, models[k].calls), reverse=True)[:4]
+    top = sorted(models, key=lambda k: (-models[k].cost, -models[k].calls, k))
+    detail = []
+    for k in top[:31]:
+        entry = models[k].view()
+        if not entry['missing']:
+            del entry['missing']
+        detail.append(dict(name=k, **entry))
+    trend = []
+    for part in reversed(bins):
+        point = {'calls': part.calls}
+        if part.priced:
+            point['usd'] = part.view()['usd']
+        trend.append(point)
     return dict(at=now.astimezone().strftime('%m-%d %H:%M'), total=total.view(),
-                failed=failed, forwarded=total.rows-total.calls,
-                models=[dict(name=k, **models[k].view()) for k in top],
-                trend=[part.view() for part in reversed(bins)], **quotas(line))
+                failed=failed, forwarded=total.rows-total.calls, usage=breakdown(sums) if total.rows else {},
+                models=detail, model_count=len(models), trend=trend, **quotas(line))
 
 
 def main():
@@ -142,10 +211,7 @@ def main():
         data.update(subscriptions(json.loads(accounts.result())))
     except (OSError, UnicodeError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
         pass
-    out = json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-    if len(out.encode()) > 3072:
-        raise ValueError
-    sys.stdout.buffer.write(out.encode())
+    sys.stdout.buffer.write(encode(data))
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 {
   "id": "io.metalio.magpie",
   "name": "AI 用量",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "entry": "main.lua",
   "capabilities": ["data.magpie"],
   "storage": {"package":"internal","data":"none"},

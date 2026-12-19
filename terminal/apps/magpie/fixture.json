@@ -1,22 +1,101 @@
 {
-  "at":"04-08 09:30",
-  "total":{"calls":48,"missing":2,"tokens":"108.50K","usd":"1.350"},
-  "failed":3,"forwarded":4,
-  "models":[
-    {"name":"gemini-2.5-pro","calls":25,"missing":0,"tokens":"68.50K","usd":"1.050"},
-    {"name":"qwen-3","calls":21,"missing":0,"tokens":"39.00K","usd":"0.300"},
-    {"name":"其他模型","calls":2,"missing":2,"tokens":"1.00K"}
+  "at": "04-08 09:30",
+  "total": {
+    "calls": 48,
+    "missing": 2,
+    "tokens": "108.50K",
+    "usd": "1.350"
+  },
+  "failed": 3,
+  "forwarded": 4,
+  "trend": [
+    "0.150",
+    "--",
+    "0.300",
+    "0.900"
   ],
-  "trend":[
-    {"calls":6,"missing":0,"tokens":"15.00K","usd":"0.150"},
-    {"calls":0,"missing":0},
-    {"calls":12,"missing":2,"tokens":"25.00K","usd":"0.300"},
-    {"calls":30,"missing":0,"tokens":"68.50K","usd":"0.900"}
+  "peak_5h": 93,
+  "seen_5h": 3,
+  "peak_7d": 58,
+  "seen_7d": 2,
+  "account_count": 5,
+  "accounts": [
+    {
+      "name": "codex-01",
+      "windows": [
+        "5h 93%",
+        "7d 58%"
+      ]
+    },
+    {
+      "name": "claude-02",
+      "windows": [
+        "5h 41%",
+        "7d 22%"
+      ]
+    },
+    {
+      "name": "Account-03",
+      "windows": [
+        "Credits 0%",
+        "Week 25%",
+        "W3 75%"
+      ]
+    },
+    {
+      "name": "Account-04",
+      "windows": []
+    },
+    {
+      "name": "Account-05",
+      "windows": [
+        "Free 12%"
+      ]
+    }
   ],
-  "peak_5h":93,"seen_5h":3,"peak_7d":58,"seen_7d":2,
-  "account_count":5,
-  "accounts":[{"name":"codex-01","windows":["5h 93%","7d 58%"]},
-    {"name":"claude-02","windows":["5h 41%","7d 22%"]},
-    {"name":"Account-03","windows":["Credits 0%","Week 25%","W3 75%"]},
-    {"name":"Account-04","windows":[]},{"name":"Account-05","windows":["Free 12%"]}]
+  "usage": {
+    "input": "26.00K",
+    "output": "5.50K",
+    "read": "75.00K",
+    "write": "2.00K",
+    "hit": "72.8%"
+  },
+  "names": [
+    "gemini-2.5-pro",
+    "qwen3.8-27b",
+    "deepseek-v4.1-flash",
+    "claude-sonnet-4-5-20250929",
+    "minimax-m4",
+    "gpt-6.3-astra",
+    "gemini-4-neon"
+  ],
+  "calls": [
+    9,
+    7,
+    5,
+    4,
+    17,
+    4,
+    2
+  ],
+  "costs": [
+    "0.500",
+    "0.300",
+    "0.250",
+    "0.150",
+    "0.100",
+    "0.050",
+    "--"
+  ],
+  "tokens": [
+    "38.50K",
+    "19.00K",
+    "12.00K",
+    "4.00K",
+    "28.00K",
+    "6.00K",
+    "1.00K"
+  ],
+  "partial": 64,
+  "model_count": 7
 }

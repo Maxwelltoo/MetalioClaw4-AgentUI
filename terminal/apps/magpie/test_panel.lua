@@ -24,5 +24,19 @@ ui.tap(34,612) assert(ui.list:scroll_y()==450)
 a[3],a[4]=a[4],a[3]
 refresh(d) assert(ui.list:scroll_y()==304)
 refresh(nil,'offline') assert(find('text','已离线  12:30') and find('text','demo4'))
-for _,tab in ipairs({'模型','趋势','总览','@back'}) do find('text',tab).clicked() end
+ui.screen.right()
+local name='deepseek-v4.1-flash-preview-20261219'
+local v={names={'gemini-4-neon',name,'qwen3.8-27b','minimax-m4','gpt-6.3-astra','glm-5'},
+ calls={3,6,7,16,5,4},costs={'1.000','0.500','0.300','0.200','0.001','--'},partial=32,
+ tokens={'2','3','5','2','1','1'},trend={'--','0.500','1.500','0.001'},model_count=7,
+ usage={input='2',output='1',read='10',write='1',hit='76.9%'},total={calls=41,tokens='14',usd='2.001'}}
+refresh(v)
+assert(find('text','模型  6/7') and find('text',name) and not find('text','趋势'))
+ui.tap(366,134) assert(find('text','minimax-m4').y<find('text',name).y)
+ui.list:scroll_to(450) assert(find('text','glm-5'))
+ui.screen.right() assert(find('text','缓存命中率  76.9%') and find('text','缓存写入'))
+ui.screen.left() assert(ui.list:scroll_y()==450)
+ui.tap(34,134) assert(ui.list:scroll_y()==0 and find('text','gemini-4-neon').y<find('text',name).y)
+ui.screen.left() refresh(d) assert(find('text','demo4'))
+for _,tab in ipairs({'模型','总览','@back'}) do find('text',tab).clicked() end
 assert(ui.exited)

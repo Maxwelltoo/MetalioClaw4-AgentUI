@@ -30,20 +30,21 @@ end
 local stamp=label(screen)
 local title=label(screen)
 button(screen,624,66,62,60,'@retry',function() refresh() end):set_style({bg_color=c.bg,text_color=c.muted})
-local accounts,alerts,full,high={},{},0,0
+local accounts,alerts={},{}
 local selected,only,offset=nil,false,0
-local function open(filter)
- page=4 selected=nil only=filter offset=0 render()
-end
-local jump=button(screen,34,466,652,104,'',function() open(#alerts>0) end)
+local items={}
+local byCalls,modelY=false,0
 local filters={}
 for i=1,2 do
- filters[i]=button(screen,34+332*(i-1),134,320,62,'',function() open(i==2) end)
+ filters[i]=button(screen,34+332*(i-1),134,320,62,'',function()
+  if page==2 then byCalls=i==2 modelY=0 items={} else only=i==2 offset=0 end
+  render()
+ end)
 end
-for i=1,26 do slots[i]=label(screen) end
+for i=1,30 do slots[i]=label(screen) end
 local list=lv.container(screen,{x=34,y=206,w=658,h=372,scroll='vertical'})
 local endmark=label(list)
-local rows,items,first={},{}
+local rows,first={}
 local function severity(p)
  if not p then return c.muted end
  return p>=100 and c.danger or p>=90 and c.warning or c.green
@@ -65,7 +66,7 @@ local function balance(v)
 end
 local function indexAccounts(d)
  local anchor=(only and alerts or accounts)[offset//146+1]
- accounts={} alerts={} full=0 high=0
+ accounts={} alerts={}
  local found
  for _,a in ipairs(d.accounts or {}) do
   local w=a.windows or {}
@@ -93,7 +94,6 @@ local function indexAccounts(d)
     alerts[pos]=alerts[pos-1] pos=pos-1
    end
    alerts[pos]=item
-   if item.peak>=100 then full=full+1 else high=high+1 end
   end
  end
  if anchor then
@@ -103,9 +103,27 @@ local function indexAccounts(d)
  end
  selected=found
 end
+local modelStep=124
+local function modelRow(r,a,y)
+ for j=1,4 do r[j]:show(false) end
+ if not a then return end
+ r.bg:set_pos(0,y) r.bg:set_size(648,116)
+ put(r.name,20,y+4,608,56,a.name,'body',c.text)
+ r.name:set_style({ellipsis=false})
+ if r.name:text_width()>606 then r.name:set_style({font='small'}) end
+ local sub=a.calls..' 次请求    '..(a.tokens or '--')..' Tokens'
+ if a.partial then sub=sub..'    缺价' end
+ put(r[1],20,y+60,394,30,sub)
+ put(r.info,405,y+48,223,44,a.usd and '$'..a.usd or '--','body',c.text,'right')
+ r[3]:set_pos(20,y+96) r[3]:set_size(608,8)
+ r[3]:set_style({bg_color=c.raised,text_color=c.accent,radius=4})
+ local max=items[1].metric
+ r[3]:set_value(max>0 and (100*a.metric)//max or 0) r[3]:show(true)
+end
 local function fill()
- if page~=4 or #items==0 then return end
- local k=list:scroll_y()//146+1
+ if page==1 or #items==0 then return end
+ local step=page==2 and modelStep or 146
+ local k=list:scroll_y()//step+1
  if k<1 then k=1 end
  if first==k then return end
  first=k
@@ -113,29 +131,34 @@ local function fill()
   local a=items[k+i-1]
   r.item=a
   r.bg:show(a~=nil) r.name:show(a~=nil) r.info:show(a~=nil)
-  local y=(k+i-2)*146
-  if a then
-   r.bg:set_pos(0,y)
-   put(r.name,20,y+9,390,40,a.name,'body',c.text)
-   local note=a.note or (#a.w==0 and '暂无额度' or (a.peak==100 and '已用尽' or #a.w..' 个窗口')..'   >')
-   put(r.info,416,y+15,210,32,note,nil,a.peak>=90 and severity(a.peak) or c.muted,'right')
-  end
-  for j=1,2 do
-   local idx=a and (j==1 and a.a or a.b)
-   local v=idx and a.w[idx]
-   local p=v and t.percent(v)
-   local l,b=r[j],r[j+2]
-   l:show(v~=nil) b:show(p~=nil)
-   if selected and a and j==2 then
-    put(l,20,y+92,600,32,a.explain,nil,a.color)
+  local y=(k+i-2)*step
+  if page==2 then
+   modelRow(r,a,y)
+  else
+   r.bg:set_size(648,136) r[3]:set_size(342,11)
+   if a then
+    r.bg:set_pos(0,y)
+    put(r.name,20,y+9,390,40,a.name,'body',c.text)
+    local note=a.note or (#a.w==0 and '暂无额度' or (a.peak==100 and '已用尽' or #a.w..' 个窗口')..'   >')
+    put(r.info,416,y+15,210,32,note,nil,a.peak>=90 and severity(a.peak) or c.muted,'right')
    end
-   if selected and v and p then v='已用  '..v end
-   if v then
-    local top=y+52+38*(j-1)
-    put(l,20,top,p and 254 or 600,32,v,nil,c.text)
-    if p then
-     b:set_pos(284,top+8) b:set_value(p//1)
-     b:set_style({bg_color=c.raised,text_color=severity(p),radius=6})
+   for j=1,2 do
+    local idx=a and (j==1 and a.a or a.b)
+    local v=idx and a.w[idx]
+    local p=v and t.percent(v)
+    local l,b=r[j],r[j+2]
+    l:show(v~=nil) b:show(p~=nil)
+    if selected and a and j==2 then
+     put(l,20,y+92,600,32,a.explain,nil,a.color)
+    end
+    if selected and v and p then v='已用  '..v end
+    if v then
+     local top=y+52+38*(j-1)
+     put(l,20,top,p and 254 or 600,32,v,nil,c.text)
+     if p then
+      b:set_pos(284,top+8) b:set_value(p//1)
+      b:set_style({bg_color=c.raised,text_color=severity(p),radius=6})
+     end
     end
    end
   end
@@ -144,7 +167,7 @@ end
 for i=1,4 do
  local r={}
  r.bg=button(list,0,0,648,136,'',function()
-  if selected or not r.item then return end
+  if page==2 or selected or not r.item then return end
   offset=list:scroll_y() selected=r.item render()
  end)
  r.name=label(list) r.info=label(list)
@@ -201,60 +224,71 @@ local function quotas(d)
  endmark:set_pos(0,#items*146-1)
  first=nil fill() list:scroll_to(pos) fill()
 end
-local function money(p)
- return p and p.usd and '$'..p.usd or '--'
-end
-local function cost(p)
- return p and tonumber(p.usd) or 0
-end
 local function summary(d)
- local p=d.total or {}
- local trend=d.trend or {}
- local missing=p.missing or 0
- box(34,134,652,229,c.card,22)
- line(56,150,362,32,'近 24 小时已知费用  USD')
- local amount=money(p)
- local large=p.usd and tonumber(p.usd) and #amount<=9
- line(56,177,370,73,amount,large and 'number' or 'title',c.text)
- line(436,150,228,32,'最近 6 小时',nil,c.muted,'right')
- line(430,188,234,42,money(trend[4]),'body',c.text,'right')
- local max=0
- for _,part in ipairs(trend) do if cost(part)>max then max=cost(part) end end
+ local p,u=d.total or {},d.usage or {}
+ local points=d.trend or {}
+ box(34,134,652,225,c.card,22)
+ line(56,148,362,32,'近 24 小时已知费用  USD')
+ local amount=p.usd and '$'..p.usd or '--'
+ line(56,174,368,73,amount,tonumber(p.usd) and #amount<=9 and 'number' or 'title',c.text)
+ line(420,154,244,42,(p.calls or '--')..' 次请求','body',c.text,'right')
+ line(398,201,266,32,'失败 '..(d.failed or '--')..'    缺价 '..(p.missing or '--')..' 行',nil,c.muted,'right')
+ local max,v=0,{}
+ for i,q in ipairs(points) do
+  v[i]=d.names and q or q.usd
+  if (tonumber(v[i]) or 0)>max then max=tonumber(v[i]) end
+ end
  for i,txt in ipairs({'24-18h','18-12h','12-6h','6-0h'}) do
   local x=56+(i-1)*154
-  local v=cost(trend[i])
-  local h=max>0 and (v*62)//max or 0
+  local num=tonumber(v[i]) or 0
+  local h=max>0 and (num*43)//max or 0
   if h<3 then h=3 end
-  box(x,314-h,145,h,v>0 and (i==4 and c.accent or (c.bg<c.text and 0x6083aa or 0x5279a4)) or c.raised,6)
-  line(x,321,145,32,txt,nil,c.muted,'center')
+  local color=i==4 and c.accent or (c.bg<c.text and 0x6083aa or 0x5279a4)
+  box(x,290-h,145,h,num>0 and color or c.raised,5)
+  line(x,295,145,27,v[i] and v[i]~='--' and '$'..v[i] or '--',nil,c.text,'center')
+  line(x,321,145,27,txt,nil,c.muted,'center')
  end
- for i,k in ipairs({'Tokens','请求','失败'}) do
-  local x=34+218*(i-1)
-  if i>1 then box(x,377,2,55,c.raised,0) end
-  line(x,372,216,32,k,nil,c.muted,'center')
-  line(x,402,216,42,({p.tokens,p.calls,d.failed})[i] or '--','body',i==3 and (d.failed or 0)>0 and c.warning or c.text,'center')
+ box(34,374,652,197,c.card,22)
+ line(56,391,310,38,(p.tokens or '--')..' Tokens','title',c.text)
+ line(350,394,312,40,'缓存命中率  '..(u.hit or '--'),'body',c.accent,'right')
+ box(56,447,608,8,c.raised,4)
+ local hit=u.hit and tenths(u.hit) or 0
+ if hit>0 then box(56,447,608*hit//1000,8,c.accent,4) end
+ local count=u.write and u.write~='0' and 4 or 3
+ local w=624//count
+ for i=1,count do
+  local x=47+(i-1)*w
+  line(x,476,w,32,({'输入','输出','缓存读取','缓存写入'})[i],nil,c.muted,'center')
+  line(x,508,w,42,({u.input,u.output,u.read,u.write})[i] or '--','body',c.text,'center')
  end
- jump:show(true)
- local text=#accounts>0 and '订阅额度   '..#accounts..' 个账号' or '查看订阅额度'
- if full>0 then text=full..' 个账号有窗口已用尽' end
- if high>0 then text=(full>0 and full..' 个已用尽，另有 ' or '')..high..' 个账号接近上限' end
- line(56,479,568,42,text,'body',#alerts>0 and c.warning or c.text)
- line(56,524,570,32,p.calls==0 and d.forwarded==0 and '近 24 小时无记录' or '转交 '..(d.forwarded or '--')..' 次，不重复计请求'..(missing>0 and '   缺价 '..missing..' 行' or ''))
- line(610,497,54,42,'>','body',c.muted,'right')
 end
-local function parts(d)
- local model=page==2
- local parts=d[model and 'models' or 'trend'] or {}
- local names={'24 至 18 小时前','18 至 12 小时前','12 至 6 小时前','最近 6 小时'}
- line(34,136,652,34,#parts==0 and '暂无记录' or model and '近 24 小时已知费用前四组' or '近 24 小时，每段 6 小时')
- for i,p in ipairs(parts) do
-  local y=176+(i-1)*101
-  box(34,y,652,92,c.card,17)
-  line(54,y+7,365,40,model and p.name or names[i],'body',c.text)
-  local missing=(p.missing or 0)>0
-  line(404,y+7,260,40,money(p),'body',missing and c.warning or c.text,'right')
-  line(54,y+49,610,30,(p.calls or '--')..' 次    '..(p.tokens or '--')..' tokens'..(missing and '    缺价 '..p.missing..' 行' or ''))
+local function models(d)
+ for i,b in ipairs(filters) do
+  b:show(true) active(b,(i==2)==byCalls)
+  b:set_text(i==1 and '按费用' or '按请求数')
  end
+ local anchor=items[modelY//modelStep+1]
+ items={}
+ for i,name in ipairs(d.names or d.models or {}) do
+  local a
+  if d.names then
+   a={name=name,calls=d.calls[i] or 0,tokens=d.tokens[i],usd=d.costs[i],partial=((d.partial>>(i-1))&1)==1}
+   if a.usd=='--' then a.usd=nil end
+  else a=name a.partial=(a.missing or 0)>0 end
+  a.metric=byCalls and a.calls or tonumber(a.usd) or 0
+  local j=#items+1
+  while byCalls and j>1 and items[j-1].metric<a.metric do items[j]=items[j-1] j=j-1 end
+  items[j]=a
+ end
+ local total=d.model_count or #items
+ local count=total>#items and #items..'/'..total or #items
+ put(title,34,74,350,45,'模型  '..count,'title',c.text)
+ if #items==0 then line(34,314,652,42,'暂无记录','body',c.muted,'center') return end
+ if anchor then
+  for i,a in ipairs(items) do if anchor.name==a.name then modelY=(i-1)*modelStep+modelY%modelStep end end
+ end
+ list:show(true) endmark:set_pos(0,#items*modelStep-1)
+ first=nil fill() list:scroll_to(modelY) fill()
 end
 local messages={offline='已离线',timeout='请求超时',denied='无读取权限',unsupported='固件暂不支持',stale='数据过期'}
 local function status()
@@ -262,8 +296,9 @@ local function status()
  put(stamp,220,83,388,34,text..(data and '  '..(data.at or '--') or ''),nil,err and c.warning or c.muted,'right')
 end
 render=function()
- n=0 items={}
- list:show(false) jump:show(false)
+ n=0
+ if page~=2 then items={} end
+ list:show(false)
  for _,b in ipairs(filters) do b:show(false) end
  strip:show(not selected)
  for i,b in ipairs(tabs) do b:show(not selected) active(b,page==i) end
@@ -271,13 +306,14 @@ render=function()
  status()
  if not data then line(34,308,652,48,err and '点击右上角重试' or '正在读取用量','body',c.muted,'center')
  elseif page==1 then summary(data)
- elseif page==4 then quotas(data)
- else parts(data) end
+ elseif page==3 then quotas(data)
+ else models(data) end
  if selected then line(148,632,508,45,'返回账号列表','body',c.muted) end
  for i=n+1,#slots do slots[i]:show(false) end
 end
 local function save()
- if page==4 and #items>0 then
+ if page==2 and #items>0 then modelY=list:scroll_y()
+ elseif page==3 and #items>0 then
   if selected then selected.pos=list:scroll_y() else offset=list:scroll_y() end
  end
 end
@@ -294,8 +330,8 @@ refresh=function()
  if not ok then received(nil,why) end
 end
 local function go(i)
- if i<1 or i>4 or page==i or selected then return end
- save() page=i render()
+ if i<1 or i>3 or page==i or selected then return end
+ save() items={} page=i render()
 end
 back=function()
  if selected then selected=nil render() else t.exit() end
@@ -308,8 +344,8 @@ strip=lv.label(screen,{x=136,y=612,w=550,h=84,text=''})
 strip:set_style({bg_color=c.card,bg_opa=255,radius=20})
 local key=button(screen,34,612,84,84,'@back',back)
 key:set_style({bg_color=c.raised,radius=14})
-for i,name in ipairs({'总览','模型','趋势','额度'}) do
- tabs[i]=button(screen,142+(i-1)*135,618,132,72,name,function() go(i) end)
+for i,name in ipairs({'总览','模型','额度'}) do
+ tabs[i]=button(screen,142+(i-1)*180,618,176,72,name,function() go(i) end)
 end
 render()
 screen:load()
