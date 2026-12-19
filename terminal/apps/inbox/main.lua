@@ -191,7 +191,7 @@ local function latest()
 end
 local function settings_view()
  title:set_text('设置') state:set_text(d and d.profile or '')
- body:set_pos(34,150) body:set_text('Agent '..(agentText or '读取中')..'\n当前会话配置')
+ body:set_pos(34,150) body:set_text('Agent '..(agentText or '?')..'\n会话设置')
  foot(5,34,84,'@back',function() settings=false; render() end)
  local y=310
  for i,o in ipairs(options or {}) do
