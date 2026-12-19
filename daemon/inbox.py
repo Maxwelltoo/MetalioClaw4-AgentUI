@@ -42,11 +42,23 @@ def view(c,ref):
     logs=c.db.execute('SELECT kind,body FROM events WHERE ref=? ORDER BY seq DESC LIMIT 32',(ref,)).fetchall()
     text=''.join(('\n' if r['kind']!='agent' else '')+r['body'] for r in reversed(logs)).strip()
     out=dict(ref=ref,state=row['state'],text=text[-145:] or '等待消息',profile=c.profile)
+    details=c.db.execute("SELECT kind,body FROM events WHERE ref=? AND kind IN ('plan','tool','error') ORDER BY seq DESC LIMIT 16",(ref,)).fetchall()
+    plans=[r['body'] for r in details if r['kind']=='plan']
+    tools=[r['body'] for r in details if r['kind']=='tool']
+    errors=[r['body'] for r in details if r['kind']=='error']
+    if plans: out['plan']=plans[0]
+    if tools: out['tools']=tools[:8]
+    if errors: out['error']=errors[0]
+    if row['state'] in ('end_turn','cancelled','interrupted'):
+        out['stopReason']=row['state']
     if ref in c.options:
         out['configOptions']=c.options[ref]
     if ref in c.permissions:
         req=c.permissions[ref]
-        out.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64)
+        remaining=max(0,int((req['deadline']-asyncio.get_running_loop().time())*1000))
+        out.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64,
+                   permissionOptions=sorted(req['opts']),remainingMs=remaining,
+                   confirmation='tool_call title and selected permission option')
     return out
 
 

@@ -167,7 +167,7 @@ class Client:
             loop=asyncio.get_running_loop()
             deadline=loop.time()+self.ttl
             timer=loop.call_at(deadline,self.decide,ref,token,'cancel')
-            self.permissions[ref]=dict(token=token,id=msg['id'],timer=timer,deadline=deadline,opts=opts,title=params['toolCall'].get('title','Tool')[:120])
+            self.permissions[ref]=dict(token=token,id=msg['id'],timer=timer,deadline=deadline,opts=opts,title=params['toolCall'].get('title','Tool')[:120],confirmation='tool_call title and selected permission option')
             self.state(ref,'waiting')
             return
         if msg['method']!='session/update' or not ref or ref not in self.tasks: return
