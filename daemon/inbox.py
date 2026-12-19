@@ -1,5 +1,6 @@
 """Local ACP host. Start explicitly with `inbox.py serve` in a separate user unit."""
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,8 @@ def view(c,ref):
     logs=c.db.execute('SELECT kind,body FROM events WHERE ref=? ORDER BY seq DESC LIMIT 32',(ref,)).fetchall()
     text=''.join(('\n' if r['kind']!='agent' else '')+r['body'] for r in reversed(logs)).strip()
     out=dict(ref=ref,state=row['state'],text=text[-145:] or '等待消息',profile=c.profile)
+    if ref in c.options:
+        out['configOptions']=c.options[ref]
     if ref in c.permissions:
         req=c.permissions[ref]
         out.update(token=req['token'],title=req['title'],allow='allow_once' in req['opts'] and len(req['title'])<=64)
@@ -71,6 +74,20 @@ async def route(c,line):
             return view(c,ref)
         raise ValueError('command')
     args=line.split(' ')
+    if args==['notices']:
+        rows=c.inbox_rows()
+        waiting=sum(r['state']=='waiting' for r in rows)
+        running=sum(r['state'] in ('running','cancelling') for r in rows)
+        unread=sum(bool(r['revision']) for r in rows)
+        material='|'.join(f"{r['ref']}:{r['state']}:{r['revision'] or ''}" for r in rows)
+        revision=int.from_bytes(hashlib.sha256(material.encode()).digest()[:8],'big')
+        return dict(waiting=waiting,running=running,unread=unread,revision=f'{revision:016x}')
+    if len(args)==3 and args[0]=='mode':
+        await c.set_mode(args[1],args[2])
+        return view(c,args[1])
+    if len(args)==4 and args[0]=='config':
+        await c.set_config(args[1],args[2],args[3])
+        return view(c,args[1])
     if args[0]=='list' and len(args)==2 and args[1].isdigit():
         rows=c.inbox_rows();start=int(args[1])*4
         items=[]
@@ -103,7 +120,7 @@ async def handle(c,reader,writer):
     finally: writer.close()
 
 
-async def serve():
+async def serve(profile='codex'):
     import fcntl
     os.umask(0o077)
     root=Path.home()/'.local/share/metalio-acp'
@@ -120,7 +137,18 @@ async def serve():
         env.update(conversation.configure_gateway(test,test,Path.home()))
     elif os.environ.get('METALIO_LOOPBACK')=='1':
         env.update(conversation.configure_gateway(root,Path(os.environ['RUNTIME_DIRECTORY']),Path.home()))
-    c=Client(state,['codex-acp'],root/'work',env)
+    if profile not in ('codex','opencode'):
+        raise ValueError('profile')
+    if profile=='opencode':
+        from agent_catalog import discover, opencode_client
+        binary=discover(Path.home()).get('opencode')
+        endpoint=os.environ.get('METALIO_OPENCODE_ENDPOINT','')
+        model=os.environ.get('METALIO_OPENCODE_MODEL','metalio/demo')
+        if not binary or not endpoint:
+            raise RuntimeError('OpenCode requires discovered binary and explicit endpoint')
+        c=opencode_client(root/'opencode',binary,endpoint,model)
+    else:
+        c=Client(state,['codex-acp'],root/'work',env,profile='codex')
     path=Path(address())
     if path.is_socket(): path.unlink()
     server=await asyncio.start_unix_server(lambda r,w:handle(c,r,w),path=path,limit=8192)
@@ -131,7 +159,7 @@ async def serve():
 
 if __name__=='__main__':
     args=sys.argv[1:]
-    if args==['serve']: asyncio.run(serve())
+    if args and args[0]=='serve': asyncio.run(serve(args[1] if len(args)==2 else 'codex'))
     else:
         if args==['new']: args=['cli','new','-']
         elif args and args[0]=='prompt' and len(args)==4: args=['cli',*args]

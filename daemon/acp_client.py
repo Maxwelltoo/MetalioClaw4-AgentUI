@@ -29,6 +29,7 @@ class Client:
             if row['state'] in ('running', 'waiting', 'cancelling'):
                 self.finish(row['ref'], 'interrupted')
         self.rpc, self.live, self.permissions, self.tasks = {}, {}, {}, {}
+        self.options = {}
         self.serial, self.proc, self.reader = 0, None, None
         self.lock = asyncio.Lock()
         self.creation_lock = asyncio.Lock()
@@ -206,10 +207,12 @@ class Client:
 
     async def new(self):
         await self.start()
-        sid=(await self.call('session/new',dict(cwd=self.cwd,mcpServers=[])))['sessionId']
+        result=await self.call('session/new',dict(cwd=self.cwd,mcpServers=[]))
+        sid=result['sessionId']
         ref=secrets.token_hex(6)
         self.db.execute('INSERT INTO sessions VALUES(?,?,?,?,?,?)',(ref,self.profile,self.cwd,sid,'idle',time.time_ns()))
         self.live[sid]=ref
+        self.options[ref]=result.get('configOptions',[])
         return ref
 
     async def restore(self,ref):
@@ -219,9 +222,36 @@ class Client:
             if 'resume' in self.caps.get('sessionCapabilities',{}): method='session/resume'
             elif self.caps.get('loadSession'): method='session/load'
             else: raise ValueError('read only')
-            await self.call(method,dict(sessionId=sid,cwd=self.cwd,mcpServers=[]))
+            result=await self.call(method,dict(sessionId=sid,cwd=self.cwd,mcpServers=[]))
             self.live[sid]=ref
+            self.options[ref]=result.get('configOptions',self.options.get(ref,[]))
         return sid
+
+    def _option(self, ref, option_id):
+        for option in self.options.get(ref,[]):
+            if option.get('id') == option_id:
+                return option
+        raise ValueError('unknown config option')
+
+    async def set_mode(self, ref, value):
+        self.session(ref)
+        option=self._option(ref,'mode')
+        values={item.get('value') for item in option.get('options',[])}
+        if value not in values: raise ValueError('unknown mode')
+        await self.start()
+        sid=await self.restore(ref)
+        result=await self.call('session/set_mode',dict(sessionId=sid,modeId=value))
+        self.options[ref]=result.get('configOptions',self.options.get(ref,[]))
+
+    async def set_config(self, ref, option_id, value):
+        self.session(ref)
+        option=self._option(ref,option_id)
+        values={item.get('value') for item in option.get('options',[])}
+        if value not in values: raise ValueError('unknown config value')
+        await self.start()
+        sid=await self.restore(ref)
+        result=await self.call('session/set_config_option',dict(sessionId=sid,configId=option_id,value=value))
+        self.options[ref]=result.get('configOptions',self.options.get(ref,[]))
 
     def prompt(self,ref,text,op):
         self.session(ref)

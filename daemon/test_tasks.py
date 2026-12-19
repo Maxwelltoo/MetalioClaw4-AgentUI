@@ -138,6 +138,19 @@ asyncio.run(run())
         c.cancel(refs[0])
         await c.tasks[refs[0]]
 
+    async def test_notice_snapshot_is_anonymous_and_stable(self):
+        c=self.c
+        a,b=await c.new(),await c.new()
+        c.finish(a,'end_turn'); c.finish(b,'cancelled')
+        first=await route(c,'notices')
+        self.assertEqual((first['waiting'],first['running'],first['unread']),(0,0,2))
+        self.assertRegex(first['revision'],r'^[0-9a-f]{16}$')
+        self.assertEqual(await route(c,'notices'),first)
+        self.assertNotIn(a,json.dumps(first)); self.assertNotIn('token',json.dumps(first))
+        c.acknowledge(a,c.unread(a))
+        second=await route(c,'notices')
+        self.assertEqual(second['unread'],1); self.assertNotEqual(second['revision'],first['revision'])
+
     async def test_late_timer_cannot_grant(self):
         c=self.c
         ref=await c.new()
