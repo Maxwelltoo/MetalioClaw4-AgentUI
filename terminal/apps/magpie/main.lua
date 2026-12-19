@@ -42,6 +42,8 @@ for i=1,2 do
  end)
 end
 for i=1,30 do slots[i]=label(screen) end
+local hitRing=lv.arc(screen,{x=467,y=401,w=164,h=164,value=0})
+hitRing:set_style({bg_color=c.raised,text_color=c.accent})
 local list=lv.container(screen,{x=34,y=206,w=658,h=372,scroll='vertical'})
 local endmark=label(list)
 local rows,first={}
@@ -249,18 +251,24 @@ local function summary(d)
   line(x,321,145,27,txt,nil,c.muted,'center')
  end
  box(34,374,652,197,c.card,22)
- line(56,391,310,38,(p.tokens or '--')..' Tokens','title',c.text)
- line(350,394,312,40,'缓存命中率  '..(u.hit or '--'),'body',c.accent,'right')
- box(56,447,608,8,c.raised,4)
- local hit=u.hit and tenths(u.hit) or 0
- if hit>0 then box(56,447,608*hit//1000,8,c.accent,4) end
+ line(56,379,350,73,p.tokens or '--','number',c.text)
+ local total=slots[n]
+ total:set_style({ellipsis=false})
+ line(66+total:text_width(),410,86,32,'Tokens',nil,c.muted)
  local count=u.write and u.write~='0' and 4 or 3
- local w=624//count
+ local top,step=455,34
+ if count==4 then top,step=447,28 end
+ local values={u.input,u.output,u.read,u.write}
  for i=1,count do
-  local x=47+(i-1)*w
-  line(x,476,w,32,({'输入','输出','缓存读取','缓存写入'})[i],nil,c.muted,'center')
-  line(x,508,w,42,({u.input,u.output,u.read,u.write})[i] or '--','body',c.text,'center')
+  local y=top+(i-1)*step
+  line(60,y,124,28,({'输入','输出','缓存读取','缓存写入'})[i])
+  line(190,y,164,28,values[i] or '--',nil,c.text,'right')
  end
+ local hit=u.hit and tenths(u.hit) or -1
+ hitRing:set_value(hit>=0 and (hit+5)//10 or 0)
+ hitRing:show(true)
+ line(480,445,138,44,u.hit or '--','title',c.text,'center')
+ line(466,489,166,32,'缓存命中率',nil,c.muted,'center')
 end
 local function models(d)
  for i,b in ipairs(filters) do
@@ -297,6 +305,7 @@ local function status()
 end
 render=function()
  n=0
+ hitRing:show(false)
  if page~=2 then items={} end
  list:show(false)
  for _,b in ipairs(filters) do b:show(false) end
