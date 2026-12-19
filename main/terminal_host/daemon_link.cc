@@ -32,7 +32,11 @@ TaskHandle_t worker;
 std::atomic<bool> paired{false}, failed{false};
 std::atomic<unsigned> last_reply{0};
 std::atomic<unsigned> revision{0}, subscription{0};
+std::atomic<unsigned> notices_waiting{0}, notices_running{0}, notices_unread{0};
+std::atomic<uint64_t> notices_revision{0};
+std::atomic<bool> notices_available{false};
 char action_app_id[48]{};
+int64_t notices_next = 0;
 struct Job {
     std::atomic<int> refs{2};
     std::atomic<bool> ready{false}, cancelled{false};
@@ -139,6 +143,37 @@ struct Connection {
     }
 };
 #include "voice_link.inc"
+void UpdateNotices(const uint8_t* data) {
+    const size_t bytes = data[3] * 256u + data[4];
+    if (bytes == 0 || bytes > 3072) { notices_available = false; return; }
+    cJSON* root = cJSON_ParseWithLength(reinterpret_cast<const char*>(data + 5), bytes);
+    if (!root) { notices_available = false; return; }
+    const cJSON* waiting = cJSON_GetObjectItemCaseSensitive(root, "waiting");
+    const cJSON* running = cJSON_GetObjectItemCaseSensitive(root, "running");
+    const cJSON* unread = cJSON_GetObjectItemCaseSensitive(root, "unread");
+    const cJSON* revision = cJSON_GetObjectItemCaseSensitive(root, "revision");
+    bool ok = cJSON_IsNumber(waiting) && cJSON_IsNumber(running) && cJSON_IsNumber(unread) &&
+              waiting->valuedouble >= 0 && running->valuedouble >= 0 && unread->valuedouble >= 0 &&
+              waiting->valuedouble <= 999 && running->valuedouble <= 999 && unread->valuedouble <= 999 &&
+              cJSON_IsString(revision) && revision->valuestring && strlen(revision->valuestring) == 16;
+    uint64_t value = 0;
+    unsigned waiting_value = 0, running_value = 0, unread_value = 0;
+    if (ok) {
+        char* end = nullptr;
+        value = strtoull(revision->valuestring, &end, 16);
+        ok = end == revision->valuestring + 16;
+        waiting_value = static_cast<unsigned>(waiting->valueint);
+        running_value = static_cast<unsigned>(running->valueint);
+        unread_value = static_cast<unsigned>(unread->valueint);
+    }
+    cJSON_Delete(root);
+    if (!ok) { notices_available = false; return; }
+    notices_waiting = waiting_value;
+    notices_running = running_value;
+    notices_unread = unread_value;
+    notices_revision = value;
+    notices_available = true;
+}
 void Complete(Job& job, const uint8_t* data) {
     static constexpr const char* errors[] = {nullptr, "unavailable", "denied", "empty", "busy"};
     job.error = errors[data[2]];
@@ -188,7 +223,7 @@ void Run(void*) {
     for (;;) {
         auto r = revision.load();
         if (loaded != r) {
-            link.Load(); loaded=r; next=0; sync.Reset();
+            link.Load(); loaded=r; next=0; notices_next=0; sync.Reset();
             last_reply=0; failed=false; paired=link.configured;
         }
         auto sub = subscription.load();
@@ -196,7 +231,7 @@ void Run(void*) {
         Job* job = pending.exchange(nullptr);
         auto now = esp_timer_get_time();
         const uint32_t ip = station->load();
-        if (last_ip != ip) { sync.Reset(); next = 0; last_ip = ip; last_reply=0; failed=false; }
+        if (last_ip != ip) { sync.Reset(); next = 0; notices_next = 0; last_ip = ip; last_reply=0; failed=false; }
         bool online = link.configured && ip && !StandbyView::IsScreenOff();
         if (online && (job || now >= next)) {
             uint8_t op = job ? job->op : (sub & 1);
@@ -222,7 +257,22 @@ void Run(void*) {
             }
         }
         if (job) { job->ready.store(true); job->Drop(); }
-        if (!online) { next = 0; sync.Reset(); }
+        if (online && !job && now >= notices_next) {
+            notices_next = now + 15000000;
+            Job notice{};
+            notice.op = 6;
+            notice.len = 7;
+            notice.deadline = now + 17000000;
+            memcpy(notice.message, "notices", 7);
+            static EXT_RAM_BSS_ATTR uint8_t notice_reply[3077];
+            if (Connection().Exchange(link, 6, &notice, notice_reply) &&
+                revision.load() == r && !notice_reply[2]) {
+                UpdateNotices(notice_reply);
+            } else {
+                notices_available = false;
+            }
+        }
+        if (!online) { next = 0; notices_next = 0; sync.Reset(); }
         // Give application requests priority and finish their callbacks before
         // sending an optional clock probe. An older daemon replies DENIED.
         if (sync.Ready(esp_timer_get_time()) && !pending.load() && revision.load()==r &&
@@ -293,6 +343,10 @@ void Release(void* handle) {
 }  // namespace
 #include "voice_control.inc"
 const terminal_remote_t remote{Subscribe, Begin, Poll, Release};
+NoticeState ReadNotices() {
+    return {notices_waiting.load(), notices_running.load(), notices_unread.load(),
+            notices_revision.load(), notices_available.load()};
+}
 LinkHealth ReadHealth() {
     unsigned stamp=last_reply.load();
     unsigned age=stamp ? 1u+unsigned(esp_timer_get_time()/1000000)-stamp : 0;
@@ -321,6 +375,10 @@ bool ConfigureLink(const uint8_t* config) {
     nvs_close(store);
     if (rc != ESP_OK) return false;
     revision.fetch_add(1);
+    notices_available = false;
+    notices_waiting = notices_running = notices_unread = 0;
+    notices_revision = 0;
+    notices_next = 0;
     if (worker) xTaskNotifyGive(worker);
     UiDispatcher::Post([] { nas = {}; });
     return true;

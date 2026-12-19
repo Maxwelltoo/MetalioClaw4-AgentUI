@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -17,6 +18,7 @@ namespace agent_ui {
 class StatusBar {
 public:
     using AgentTapCallback = std::function<void()>;
+    using NoticeTapCallback = std::function<void()>;
     using BatteryUpdateCallback = std::function<void(bool, int, bool)>;
 
     static StatusBar& Get();
@@ -28,6 +30,7 @@ public:
     void SetAgentState(AgentState state);
     void SetReplyCaption(const char* caption);
     void SetAgentTapCallback(AgentTapCallback callback);
+    void SetNoticeTapCallback(NoticeTapCallback callback);
     void SetBatteryUpdateCallback(BatteryUpdateCallback callback);
     void Refresh(bool force = false);
     void RefreshAsync();
@@ -47,6 +50,7 @@ private:
     static void TimerCallback(lv_timer_t* timer);
     static void DeletedCallback(lv_event_t* event);
     static void AgentFaceClicked(lv_event_t* event);
+    static void NoticeBadgeClicked(lv_event_t* event);
     static void SetAgentClusterTranslateY(void* object, int32_t value);
     static void SetObjectTranslateX(void* object, int32_t value);
     static void OnAgentClusterExitCompleted(lv_anim_t* animation);
@@ -64,6 +68,8 @@ private:
     lv_obj_t* agent_cluster_ = nullptr;
     lv_obj_t* agent_face_slot_ = nullptr;
     lv_obj_t* agent_dot_ = nullptr;
+    lv_obj_t* notice_badge_ = nullptr;
+    lv_obj_t* notice_label_ = nullptr;
     lv_obj_t* agent_label_ = nullptr;
     lv_obj_t* reply_clip_ = nullptr;
     lv_obj_t* right_cluster_ = nullptr;
@@ -83,7 +89,10 @@ private:
     AgentState agent_state_ = AgentState::Idle;
     std::unique_ptr<ExpressionPlayer> agent_expression_;
     AgentTapCallback agent_tap_callback_;
+    NoticeTapCallback notice_tap_callback_;
     BatteryUpdateCallback battery_update_callback_;
+    uint64_t notice_revision_ = 0;
+    unsigned notice_count_ = 0;
     std::string reply_caption_;
     std::string last_time_text_;
     std::string last_center_text_;

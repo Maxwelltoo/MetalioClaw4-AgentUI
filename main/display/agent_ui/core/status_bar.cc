@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <utility>
+#include "terminal_host/daemon_link.h"
+#include "agent_ui/components/haptic_feedback.h"
 
 #include <font_awesome.h>
 #include <esp_log.h>
@@ -37,6 +39,11 @@ void SetA8Color(lv_obj_t* image, uint32_t color) {
 }
 
 }  // namespace
+
+void StatusBar::NoticeBadgeClicked(lv_event_t* event) {
+    auto* self = static_cast<StatusBar*>(lv_event_get_user_data(event));
+    if (self != nullptr && self->notice_tap_callback_) self->notice_tap_callback_();
+}
 
 void StatusBar::AgentFaceClicked(lv_event_t* event) {
     auto* self = static_cast<StatusBar*>(lv_event_get_user_data(event));
@@ -125,6 +132,20 @@ void StatusBar::Create() {
 
     // A tiny state dot remains available to distinguish disabled AI from an
     // ordinary idle expression without introducing a text-only status mode.
+    notice_badge_ = lv_obj_create(root_);
+    lv_obj_remove_style_all(notice_badge_);
+    lv_obj_set_size(notice_badge_, 34, 34);
+    lv_obj_align(notice_badge_, LV_ALIGN_TOP_RIGHT, -156, 13);
+    lv_obj_set_style_radius(notice_badge_, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(notice_badge_, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(notice_badge_, NoticeBadgeClicked, LV_EVENT_CLICKED, this);
+    notice_label_ = lv_label_create(notice_badge_);
+    lv_obj_set_style_text_font(notice_label_, fonts::Small(), LV_PART_MAIN);
+    lv_obj_set_style_text_align(notice_label_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_center(notice_label_);
+
     agent_dot_ = lv_obj_create(agent_face_slot_);
     lv_obj_remove_style_all(agent_dot_);
     lv_obj_set_size(agent_dot_, 6, 6);
@@ -241,7 +262,24 @@ void StatusBar::Refresh(bool force) {
     if (root_ == nullptr) return;
 
     const StatusBarData data = data_provider_.Collect();
+    const auto notice = terminal::ReadNotices();
     const auto& colors = Theme::Get().colors();
+    const unsigned next_notice_count = notice.waiting + notice.unread;
+    if (notice_badge_ != nullptr) {
+        const bool show = notice.available && !lock_screen_mode_ && next_notice_count > 0;
+        if (notice.available && notice.revision == 0) lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
+        if (show) {
+            lv_obj_remove_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_color(notice_badge_, lv_color_hex(notice.waiting ? colors.warning : colors.accent), LV_PART_MAIN);
+            lv_obj_set_style_text_color(notice_label_, lv_color_hex(colors.accent_ink), LV_PART_MAIN);
+            lv_label_set_text_fmt(notice_label_, "%u", next_notice_count > 9 ? 9 : next_notice_count);
+        } else lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
+        if (notice.revision != 0 && notice.revision != notice_revision_) {
+            notice_revision_ = notice.revision;
+            if (!lock_screen_mode_ && visible_ && !home_active_) PlayHaptic(HapticStrength::Light);
+        }
+        notice_count_ = next_notice_count;
+    }
     const bool theme_changed = !style_initialized_ ||
         last_colors_.background != colors.background || last_colors_.text != colors.text ||
         last_colors_.muted != colors.muted || last_colors_.accent != colors.accent ||
@@ -392,6 +430,10 @@ void StatusBar::SetReplyCaption(const char* caption) {
 
 void StatusBar::SetAgentTapCallback(AgentTapCallback callback) {
     agent_tap_callback_ = std::move(callback);
+}
+
+void StatusBar::SetNoticeTapCallback(NoticeTapCallback callback) {
+    notice_tap_callback_ = std::move(callback);
 }
 
 void StatusBar::SetBatteryUpdateCallback(BatteryUpdateCallback callback) {

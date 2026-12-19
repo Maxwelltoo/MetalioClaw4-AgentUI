@@ -101,6 +101,8 @@ void Runtime::Initialize() {
     StatusBar::Get().Initialize();
     StatusBar::Get().SetAgentTapCallback(
         []() { Runtime::Get().ToggleListeningFromStatusBar(); });
+    StatusBar::Get().SetNoticeTapCallback(
+        []() { Navigation::Get().Open(ScreenId::Terminal); });
     StatusBar::Get().SetBatteryUpdateCallback(
         [this](bool has_battery, int level, bool charging) {
             home_module_.UpdateBattery(has_battery, level, charging);

@@ -20,10 +20,12 @@ class AppDrawer {
     bool active_ = false;
     bool info_ = false;
     lv_obj_t* status_ = nullptr;
+    lv_obj_t* notice_ = nullptr;
     uint32_t tick_ = 0;
     void UpdateStatus() {
         tick_=lv_tick_get();
         const auto health=terminal::ReadHealth();
+        const auto notices=terminal::ReadNotices();
         using State=terminal::ServiceState;
         const char* text="连接中";
         switch (health.state) {
@@ -37,6 +39,11 @@ class AppDrawer {
         lv_obj_set_style_text_color(status_,lv_color_hex(health.state==State::Online?c.accent:c.warning),0);
         if (health.seen) lv_label_set_text_fmt(status_,"Linux 服务   %s    上次认证 %u 秒前",text,health.age);
         else lv_label_set_text_fmt(status_,"Linux 服务   %s",text);
+        if (notice_ != nullptr) {
+            const unsigned count = notices.waiting + notices.unread;
+            lv_label_set_text_fmt(notice_, notices.available && count ? "任务提醒   %u" : "", count);
+            lv_obj_set_style_text_color(notice_, lv_color_hex(notices.waiting ? c.warning : c.accent), 0);
+        }
     }
     static lv_obj_t* Label(lv_obj_t* parent, int y, int w, const char* text, uint32_t color,
                       const lv_font_t* font, bool center=true,int x=34) {
@@ -133,10 +140,11 @@ public:
     bool Changed() const { return revision_!=catalog::Revision(); }
     int Take() { int id=selection_; selection_=-1; return id; }
     void Hide() { if (page_) lv_obj_delete(page_); page_=nullptr; }
-    void Reset() { info_=false; status_=nullptr; page_=nullptr; selection_=-1; active_=false; }
+    void Reset() { info_=false; status_=nullptr; notice_=nullptr; page_=nullptr; selection_=-1; active_=false; }
     void Show(lv_obj_t* parent,bool failed=false) {
         Hide();
         status_=nullptr;
+        notice_=nullptr;
         selection_=-1;
         active_=true;
         revision_=catalog::Revision();
@@ -146,6 +154,7 @@ public:
         if (info_) {
             Label(page_,72,652,"应用信息",c.text,fonts::MediumBold(),false);
             status_=Label(page_,119,660,"",c.muted,fonts::Small(),false);
+            notice_=Label(page_,151,660,"",c.accent,fonts::Small(),false);
             UpdateStatus();
             Row(0,nullptr);
         } else Label(page_,80,652,failed ? "应用启动失败，请更新" : "应用",failed ? c.warning:c.text,fonts::MediumBold(),false);
