@@ -44,6 +44,10 @@ systemctl --user is-active metalio.service
 
 用户管理器必须处于运行状态。无登录常驻取决于主机的 linger 设置。手动前台运行使用 `/usr/bin/python3 ~/.local/lib/metalio/metalio.py serve`。同一时间仅运行一个实例。
 
+## 可选的智能家居只读数据
+
+首次安装不启用智能家居。已有主机使用新版用户单元加载私有 `homeassistant.env`，通过更新程序注册采集器。准备步骤、限制和合成测试见[智能家居基础版](../terminal/apps/smart-home/README.md)。家居子进程只向固定模板接口发起读取请求。不要将实际配置、家庭清单或真实响应放入仓库。
+
 ## 同用户 CLI
 
 ```sh
