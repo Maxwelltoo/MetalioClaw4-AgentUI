@@ -40,7 +40,33 @@ try {
    return canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(60,268,600,56).data).join(','));
  }
  const runs=[];
- if (process.argv.includes('--query')) {
+ if (process.argv.includes('--smart-home')) {
+   const path='../apps/smart-home/main.lua';
+   await page.evaluate(({bytes,host})=>{
+     espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
+     window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
+   },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
+   let n=0;
+   const sample=async (name,expected,x,y)=>{
+     if(x)await click(x,y);
+     await page.waitForFunction(i=>document.querySelector('#log').value.split('QUERY_SIMULATED ').length>i,++n,{timeout:5000});
+     assert.equal((await page.inputValue('#log')).split('QUERY_SIMULATED ')[n].split('\n')[0].trim(),String(expected));
+     return capture('smart-'+name);
+   };
+   const first=await sample('first',4);
+   const second=await sample('next',4,567,644);
+   assert.notEqual(second,first);
+   assert.notEqual(await sample('detail',1,240,198),second);
+   await click(90,645);assert.equal(await capture('smart-back'),second);
+   assert.equal(await sample('previous',4,295,651),first);
+   await sample('rooms',3,473,95);
+   await sample('filtered',4,225,194);
+   await sample('last',1,553,651);
+   assert.equal(await sample('all',4,86,644),first);
+   assert.equal(await sample('refresh',4,621,98),first);
+   await click(90,648);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+   assert.deepEqual(errors,[]);console.log('Smart home passed');
+ } else if (process.argv.includes('--query')) {
    const path='../examples/query-demo/main.lua';
    await page.evaluate(({bytes,host})=>{
      espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);

@@ -3,6 +3,8 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import json
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / 'daemon'))
@@ -39,6 +41,40 @@ def run(binary, example=False):
     print('Lua/daemon query bridge passed:', count, 'requests')
 
 
+def panel(binary):
+    folder = HERE.parents[1]/'apps/smart-home'
+    fixture = json.loads((folder/'query.fixture.json').read_bytes())
+    service = Service(bytes(32))
+    reader = Collector(folder)
+    service.sources[b'smart-home'] = reader
+    views = []
+    with patch('queries._run',return_value=fixture), subprocess.Popen(
+            [binary,folder/'main.lua','smart-home'],stdout=subprocess.PIPE,stdin=subprocess.PIPE) as child:
+        while n := child.stdout.read(1):
+            payload = child.stdout.read(n[0])
+            slug, body = payload.split(b'\0')
+            assert slug==b'smart-home'
+            args = json.loads(body)
+            views.append(args['view'])
+            header = struct.pack('!BBBBHHB',1,5,255,0,720,720,len(payload))
+            if len(views)==7:
+                reader.query.expiry = 0
+            status, reply = service.device((header+payload).ljust(144,b'\0'))
+            assert status==0
+            if len(views)==7:
+                assert json.loads(reply)==dict(error='stale_cursor')
+            if len(views)==8:
+                assert 'room' in args and 'cursor' not in args
+            if len(views)==9:
+                status, reply = 1,b''
+            child.stdin.write(bytes([status])+reply+b'\n')
+            child.stdin.flush()
+        assert child.wait(timeout=2)==0
+    assert views==['devices','devices','detail','devices','rooms']+['devices']*6, views
+    print('Smart home native panel passed:',len(views),'requests')
+
+
 if __name__ == '__main__':
     run(sys.argv[1])
     run(sys.argv[1], example=True)
+    panel(sys.argv[1])

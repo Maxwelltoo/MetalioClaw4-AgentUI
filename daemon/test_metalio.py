@@ -46,10 +46,11 @@ class Tests(unittest.TestCase):
                 peer.sendall(packet[:3])
                 peer.sendall(packet[3:])
                 result.result()
-                r = peer.recv(3105 if raw[1] == 5 else 172, socket.MSG_WAITALL)
+                # A timed socket can return a short read even with MSG_WAITALL.
+                r = m.read_exact(peer, 3105 if raw[1] in (5, 6) else 172, time.monotonic()+2)
                 reply = self.cipher.decrypt(r[:12], r[12:], challenge + nonce)
                 self.assertEqual(reply[:2], bytes((1, raw[1])))
-                if raw[1] == 5:
+                if raw[1] in (5, 6):
                     self.assertEqual(len(reply), 3077)
                     size = int.from_bytes(reply[3:5], 'big')
                     self.assertFalse(any(reply[5+size:]))

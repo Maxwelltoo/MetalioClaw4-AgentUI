@@ -58,8 +58,11 @@ int main(int argc, char **argv) {
     if (argc==3) {
         // Query demo children: header, hint, room, four rows, back, first, next.
         lv_obj_t *root=lv_obj_get_child(lv_screen_active(),0);
-        int buttons[]={9,3,7,2,8,7};
-        for(unsigned i=0;i<sizeof(buttons)/sizeof(*buttons);i++) {
+        const int demo[]={9,3,7,2,8,7,-1};
+        // Panel: header, note, rooms, refresh, back, previous, next, then rows.
+        const int panel[]={6,7,4,5,2,7,6,6,3,4,4,-1};
+        const int *buttons=!strcmp(argv[2],"smart-home") ? panel : demo;
+        for(unsigned i=0;buttons[i]>=0;i++) {
             for(int n=0;n<4;n++){lv_tick_inc(20);lv_timer_handler();}
             CHECK(terminal_bindings_alive() && !active);
             lv_obj_t *b=lv_obj_get_child(root,buttons[i]);
