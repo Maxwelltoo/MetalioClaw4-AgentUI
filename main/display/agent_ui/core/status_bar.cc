@@ -5,6 +5,7 @@
 #include <utility>
 #include "terminal_host/daemon_link.h"
 #include "agent_ui/components/haptic_feedback.h"
+#include "apps/standby/standby_view.h"
 
 #include <font_awesome.h>
 #include <esp_log.h>
@@ -38,11 +39,25 @@ void SetA8Color(lv_obj_t* image, uint32_t color) {
     lv_obj_set_style_image_recolor_opa(image, LV_OPA_COVER, LV_PART_MAIN);
 }
 
+StatusBarNotice ReadNotice() {
+    const auto notice = terminal::ReadNotices();
+    return {notice.available, notice.revision, notice.waiting, notice.unread};
+}
+
 }  // namespace
+
+StatusBarNoticeContext StatusBar::NoticeContext() const {
+    // Captions can span the battery and badge area. Reuse it only after they finish.
+    return {visible_ && reply_caption_.empty() && last_center_text_.empty(),
+            lock_screen_mode_ || StandbyView::IsActive(), StandbyView::IsScreenOff(), home_active_};
+}
 
 void StatusBar::NoticeBadgeClicked(lv_event_t* event) {
     auto* self = static_cast<StatusBar*>(lv_event_get_user_data(event));
-    if (self != nullptr && self->notice_tap_callback_) self->notice_tap_callback_();
+    if (!self || !self->notice_tap_callback_ || !self->notice_badge_ ||
+        lv_obj_has_flag(self->notice_badge_, LV_OBJ_FLAG_HIDDEN) ||
+        !self->notice_policy_.CanOpen(ReadNotice(), self->NoticeContext())) return;
+    self->notice_tap_callback_();
 }
 
 void StatusBar::AgentFaceClicked(lv_event_t* event) {
@@ -130,8 +145,6 @@ void StatusBar::Create() {
     agent_expression_ = std::make_unique<ExpressionPlayer>(
         agent_face_slot_, nullptr, 126, 60, 4);
 
-    // A tiny state dot remains available to distinguish disabled AI from an
-    // ordinary idle expression without introducing a text-only status mode.
     notice_badge_ = lv_obj_create(root_);
     lv_obj_remove_style_all(notice_badge_);
     lv_obj_set_size(notice_badge_, 34, 34);
@@ -146,6 +159,8 @@ void StatusBar::Create() {
     lv_obj_set_style_text_align(notice_label_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_center(notice_label_);
 
+    // A tiny state dot remains available to distinguish disabled AI from an
+    // ordinary idle expression without introducing a text-only status mode.
     agent_dot_ = lv_obj_create(agent_face_slot_);
     lv_obj_remove_style_all(agent_dot_);
     lv_obj_set_size(agent_dot_, 6, 6);
@@ -258,32 +273,39 @@ void StatusBar::Create() {
     lv_obj_add_event_cb(root_, DeletedCallback, LV_EVENT_DELETE, this);
 }
 
+void StatusBar::RefreshNotice(bool repaint_styles) {
+    if (!notice_badge_) return;
+    const auto next = notice_policy_.Update(ReadNotice(), NoticeContext());
+    const bool hidden = lv_obj_has_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
+    if (!next.count) {
+        if (!hidden) lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (hidden || repaint_styles || notice_warning_ != next.warning) {
+        const auto& colors = Theme::Get().colors();
+        lv_obj_set_style_bg_color(notice_badge_, lv_color_hex(next.warning ? colors.warning : colors.accent), LV_PART_MAIN);
+        lv_obj_set_style_text_color(notice_label_, lv_color_hex(colors.accent_ink), LV_PART_MAIN);
+        notice_warning_ = next.warning;
+    }
+    if (hidden || notice_count_ != next.count) {
+        if (next.count > 9) lv_label_set_text(notice_label_, "9+");
+        else lv_label_set_text_fmt(notice_label_, "%u", next.count);
+        notice_count_ = next.count;
+    }
+    if (hidden) lv_obj_remove_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
+    if (next.vibrate) PlayHaptic(HapticStrength::Light);
+}
+
 void StatusBar::Refresh(bool force) {
     if (root_ == nullptr) return;
 
     const StatusBarData data = data_provider_.Collect();
-    const auto notice = terminal::ReadNotices();
     const auto& colors = Theme::Get().colors();
-    const unsigned next_notice_count = notice.waiting + notice.unread;
-    if (notice_badge_ != nullptr) {
-        const bool show = notice.available && !lock_screen_mode_ && next_notice_count > 0;
-        if (notice.available && notice.revision == 0) lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
-        if (show) {
-            lv_obj_remove_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_style_bg_color(notice_badge_, lv_color_hex(notice.waiting ? colors.warning : colors.accent), LV_PART_MAIN);
-            lv_obj_set_style_text_color(notice_label_, lv_color_hex(colors.accent_ink), LV_PART_MAIN);
-            lv_label_set_text_fmt(notice_label_, "%u", next_notice_count > 9 ? 9 : next_notice_count);
-        } else lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
-        if (notice.revision != 0 && notice.revision != notice_revision_) {
-            notice_revision_ = notice.revision;
-            if (!lock_screen_mode_ && visible_ && !home_active_) PlayHaptic(HapticStrength::Light);
-        }
-        notice_count_ = next_notice_count;
-    }
     const bool theme_changed = !style_initialized_ ||
         last_colors_.background != colors.background || last_colors_.text != colors.text ||
         last_colors_.muted != colors.muted || last_colors_.accent != colors.accent ||
-        last_colors_.danger != colors.danger;
+        last_colors_.danger != colors.danger || last_colors_.warning != colors.warning ||
+        last_colors_.accent_ink != colors.accent_ink;
     const bool repaint_styles = force || theme_changed;
     last_colors_ = colors;
     style_initialized_ = true;
@@ -346,6 +368,7 @@ void StatusBar::Refresh(bool force) {
         UpdateAgentPresentation();
     }
 
+    RefreshNotice(repaint_styles);
     const bool has_battery = data.battery.has_battery;
     const int level = data.battery.level;
     const bool charging = data.battery.charging;
@@ -500,6 +523,8 @@ void StatusBar::UpdateAgentPresentation() {
     if (presentation.hide_face) lv_obj_add_flag(agent_face_slot_, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(agent_face_slot_, LV_OBJ_FLAG_HIDDEN);
     SyncAgentExpressionRendering();
+    if ((presentation.show_reply_caption || presentation.show_activation) && notice_badge_)
+        lv_obj_add_flag(notice_badge_, LV_OBJ_FLAG_HIDDEN);
     if (presentation.show_reply_caption) {
         lv_obj_remove_flag(agent_cluster_, LV_OBJ_FLAG_HIDDEN);
         SyncAgentExpressionRendering();
@@ -710,6 +735,8 @@ void StatusBar::SetHomeActive(bool active) {
 }
 
 void StatusBar::SetLockScreenMode(bool active) {
+    // Consume any arrival between the last locked timer tick and the unlock.
+    if (lock_screen_mode_ && !active) RefreshNotice(false);
     lock_screen_mode_ = active;
     if (time_label_ != nullptr) {
         if (active) {
@@ -759,6 +786,8 @@ void StatusBar::DeletedCallback(lv_event_t* event) {
     self->agent_cluster_ = nullptr;
     self->agent_face_slot_ = nullptr;
     self->agent_dot_ = nullptr;
+    self->notice_badge_ = nullptr;
+    self->notice_label_ = nullptr;
     self->agent_label_ = nullptr;
     self->reply_clip_ = nullptr;
     self->right_cluster_ = nullptr;

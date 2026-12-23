@@ -9,6 +9,7 @@
 #include "agent_ui_types.h"
 #include "components/expression_player.h"
 #include "status_bar_data_provider.h"
+#include "status_bar_notice.h"
 #include "status_bar_state.h"
 #include "theme.h"
 #include "lvgl.h"
@@ -58,6 +59,8 @@ private:
     void Create();
     void AnimateAgentCluster(int32_t target, uint32_t duration_ms);
     void AnimateAgentFace(int32_t target, uint32_t duration_ms);
+    StatusBarNoticeContext NoticeContext() const;
+    void RefreshNotice(bool repaint_styles);
     void UpdateAgentPresentation();
     void SyncAgentExpressionRendering();
     void ClearReplyCaption();
@@ -91,8 +94,9 @@ private:
     AgentTapCallback agent_tap_callback_;
     NoticeTapCallback notice_tap_callback_;
     BatteryUpdateCallback battery_update_callback_;
-    uint64_t notice_revision_ = 0;
+    StatusBarNoticePolicy notice_policy_;
     unsigned notice_count_ = 0;
+    bool notice_warning_ = false;
     std::string reply_caption_;
     std::string last_time_text_;
     std::string last_center_text_;
