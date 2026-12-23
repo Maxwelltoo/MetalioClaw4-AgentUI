@@ -40,6 +40,24 @@ try {
    return canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(60,268,600,56).data).join(','));
  }
  const runs=[];
+ if (process.argv.includes('--query')) {
+   const path='../examples/query-demo/main.lua';
+   await page.evaluate(({bytes,host})=>{
+     espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
+     window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
+   },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
+   await wait('QUERY_SIMULATED 4');await capture('query-first');
+   await click(560,648);await wait('QUERY_SIMULATED 2');await capture('query-next');
+   await click(308,208);await wait('QUERY_SIMULATED 1');await capture('query-detail');
+   await click(90,648);await capture('query-back');
+   await click(588,105);
+   await page.waitForFunction(()=>document.querySelector('#log').value.split('QUERY_SIMULATED 4').length===3,null,{timeout:5000});
+   await capture('query-room');
+   assert.equal(new Set(['first','next','detail','room'].map(k=>frames['query-'+k])).size,4);
+   assert.notEqual(frames['query-back'],frames['query-detail']);
+   await click(90,648);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+   assert.deepEqual(errors,[]);console.log('Query demo passed');
+ } else {
  if (!process.argv.includes('--inbox')) {
  for(let i=0;i<2;i++){
    await page.evaluate(()=>{window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n)});
@@ -264,5 +282,6 @@ try {
  await click(74,650);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  assert.deepEqual(errors,[]);const evidence={browser:browser.version(),sourceSha256:sha(app),inboxSha256:sha(inboxScript),history:{total,size,first,restored:tail},voice:await events(),frames,runs};
  writeFileSync('results/test.json',JSON.stringify(evidence,null,2)+'\n');console.log(evidence);
+ }
 } catch(e){if(page){console.log((await page.inputValue('#log').catch(()=>'' )).slice(-900));}throw e;}
 finally{await browser?.close();server.close();}

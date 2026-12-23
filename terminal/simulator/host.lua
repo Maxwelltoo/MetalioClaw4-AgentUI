@@ -31,6 +31,15 @@ host_package.loaded.terminal = {
         subscribed=true
         return true
     end,
+    query = function(...)
+        local slug,args,callback=...
+        if select('#',...)~=3 or type(callback)~='function' then return false,'invalid_argument' end
+        if pending or exiting then return false,'busy' end
+        local resolve=prepareQuery(slug,args)
+        if not resolve then return false,'invalid_argument' end
+        pending={resolve=resolve,callback=callback,due=system.millis()+250}
+        return true
+    end,
     request = function(...)
         local argc=select('#', ...)
         local name, text, callback=...
@@ -70,8 +79,13 @@ while not exiting do
     end
     if pending and system.millis() >= pending.due then
         local callback, name, text = pending.callback, pending.name, pending.text
+        local resolve=pending.resolve
         pending = nil
-        if inbox and name=='agent.inbox' then
+        if resolve then
+            local v,why=resolve()
+            callback(v,why)
+            print('QUERY_SIMULATED '..(v and #v.items or why))
+        elseif inbox and name=='agent.inbox' then
             local value,why=inbox.request(text)
             callback(value,why)
             local cmd=text:match('^%S+')

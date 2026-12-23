@@ -25,9 +25,16 @@ function literal(value) {
 export function hostFor(path) {
   const base=dirname(path), fixture=join(base,'fixture.json');
   const data=existsSync(fixture)?{['data.'+basename(base)]:JSON.parse(readFileSync(fixture,'utf8'))}:{};
+  const queryPath=join(base,'query.fixture.json');
+  const queryFixtures={};
+  if(existsSync(queryPath)) {
+    const views=JSON.parse(readFileSync(join(base,'manifest.json'),'utf8')).collector.query;
+    queryFixtures[basename(base)]={views,data:JSON.parse(readFileSync(queryPath,'utf8'))};
+  }
   const widgets=readFileSync('widgets.lua','utf8');
   const host=readFileSync('host.lua','utf8');
   const inbox=basename(base)==='inbox' ? readFileSync('inbox.lua','utf8') : 'return nil';
   return `local simulatedData=${literal(data)}\nlocal assetBytes=${literal(assetsFor(base))}\n`+
+    `local queryFixtures=${literal(queryFixtures)}\nlocal prepareQuery=(function()\n${readFileSync('query.lua','utf8')}\nend)()\n`+
     `local adapter=(function()\n${widgets}\nend)()\nlocal inbox=(function()\n${inbox}\nend)()\n${host}`;
 }
