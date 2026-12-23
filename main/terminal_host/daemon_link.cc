@@ -5,6 +5,7 @@
 #include <sys/time.h>
 #include "nas_snapshot.h"
 #include "data_object.h"
+#include "data_request.h"
 #include "board.h"
 #include "ui_dispatcher.h"
 #include "agent_ui/apps/standby/standby_view.h"
@@ -304,25 +305,25 @@ bool Subscribe(const char* name, bool enabled) {
     return true;
 }
 void* Begin(const char* name, const char* text, size_t len) {
-    char action[128];
+    char payload[128];
     if (!worker || len > 128 || (len && !text)) return nullptr;
     int op = !strcmp(name, "rpc.system.uptime") ? 2 : !strcmp(name, "session.send") ? 3 : !strcmp(name, "session.recv") ? 4 : !strncmp(name, "action.", 7) ? 10 : 0;
     if (!strcmp(name, "agent.inbox") && len) op = 6;
     else if (!strncmp(name, "data.", 5)) {
         op = 5;
-        text = name+5;
-        len = strlen(text);
-        if (!len || len > 31) return nullptr;
+        len = terminal_data_request(payload, name+5, text, len);
+        if (!len) return nullptr;
+        text = payload;
     } else if (!op || (op == 3 || op == 10) != (len > 0)) return nullptr;
     if (op == 10) {
         // One application namespace per action. Never trust identity fields in Lua JSON.
         if (strncmp(action_app_id,"io.metalio.",11) || strcmp(action_app_id+11,name+7)) return nullptr;
         const size_t slug = strlen(name+7);
         if (!slug || slug>31 || len>96) return nullptr;
-        action[0] = static_cast<char>(slug);
-        memcpy(action+1,name+7,slug);
-        memcpy(action+1+slug,text,len);
-        text = action;
+        payload[0] = static_cast<char>(slug);
+        memcpy(payload+1,name+7,slug);
+        memcpy(payload+1+slug,text,len);
+        text = payload;
         len += 1+slug;
     }
     auto* job = new (std::nothrow) Job;

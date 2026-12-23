@@ -21,7 +21,7 @@ typedef struct {
     int periodic;
     const terminal_capability_t *provider;
     void *job;
-    bool exit_requested, closing, subscribed, structured;
+    bool exit_requested, closing, subscribed, structured, querying;
     size_t used;
     const char *source;
     size_t length;
@@ -97,6 +97,27 @@ static int subscribe(lua_State *L)
     if (!app.subscribed) app.subscribed = app.host.remote->subscribe("nas.status", true);
     return app.subscribed ? ok(L) : reject(L, "busy");
 }
+static int start_request(lua_State *L, int callback, const terminal_capability_t *provider,
+                         const terminal_remote_t *remote, const char *name,
+                         const char *text, size_t text_len, bool querying)
+{
+    lua_pushvalue(L, callback);
+    app.request = luaL_ref(L, LUA_REGISTRYINDEX);
+    app.querying = querying;
+    app.structured = name && (!strncmp(name, "data.", 5) || !strncmp(name, "action.", 7) || !strcmp(name, "agent.inbox"));
+    if (remote || (provider && provider->async_ops)) {
+        app.job = remote ? remote->begin(name, text, text_len) : provider->async_ops->begin();
+        if (!app.job) {
+            luaL_unref(L, LUA_REGISTRYINDEX, app.request);
+            app.request = LUA_NOREF;
+            return reject(L, "busy");
+        }
+    }
+    app.provider = provider;
+    app.requested_at = lv_tick_get();
+    return ok(L);
+}
+#include "query.inc"
 static int request(lua_State *L)
 {
     const terminal_capability_t *provider = NULL;
@@ -144,20 +165,7 @@ static int request(lua_State *L)
             if (!provider) return reject(L, "unsupported");
         }
     } else if (!app.host.reply) return reject(L, "unsupported");
-    lua_pushvalue(L, callback);
-    app.request = luaL_ref(L, LUA_REGISTRYINDEX);
-    app.structured = name && (!strncmp(name, "data.", 5) || !strncmp(name, "action.", 7) || !strcmp(name, "agent.inbox"));
-    if (remote || (provider && provider->async_ops)) {
-        app.job = remote ? remote->begin(name, text, text_len) : provider->async_ops->begin();
-        if (!app.job) {
-            luaL_unref(L, LUA_REGISTRYINDEX, app.request);
-            app.request = LUA_NOREF;
-            return reject(L, "busy");
-        }
-    }
-    app.provider = provider;
-    app.requested_at = lv_tick_get();
-    return ok(L);
+    return start_request(L, callback, provider, remote, name, text, text_len, false);
 }
 static bool due(void)
 {
@@ -184,6 +192,7 @@ static void push_node(lua_State *L, const cJSON *v)
 }
 static void reply_snapshot(lua_State *L, const terminal_snapshot_t *data, const char *error)
 {
+    if (!error && app.querying) error = query_error(data->object);
     if (data->count > sizeof(data->fields) / sizeof(data->fields[0])) error = "overflow";
     if (!error && data->text[0]) {
         const char *end = memchr(data->text, 0, sizeof(data->text));
@@ -355,7 +364,7 @@ static const luaL_Reg terminal_api[] = {
     {"fits", fits},
     {"voice", voice},
     {"chunks", chunks},
-    {"subscribe", subscribe}, {"every", every}, {"request", request}, {"exit", request_exit}, {NULL, NULL}
+    {"subscribe", subscribe}, {"every", every}, {"request", request}, {"query", query}, {"exit", request_exit}, {NULL, NULL}
 };
 static int module(lua_State *L)
 {
