@@ -93,5 +93,11 @@ int main(int argc,char** argv) {
     assert(!strcmp(e.script,"return 42") && !strcmp(e.id,"io.metalio.smart-home"));
     install(package("io.metalio.smart-home"));
     assert(Copy(3,e) && !e.v2 && !e.action_count);
+    auto full=package("io.metalio.smart-home",9);
+    full.insert(full.begin()+104,kLimit-full.size(),'x');
+    install(full); restart();
+    assert(Copy(3,e) && e.package_bytes==32768 && e.assets_size && e.script[0]=='x');
+    assert(app_assets_find(e.assets,e.assets_size,"a",&icon) && icon.palette[0]==9);
+    full.push_back('x'); install(full,false);
     puts("catalog OK: legacy, metadata, failed writes, unsynced clock, cold reload, 64 live updates");
 }

@@ -5,7 +5,7 @@
 
 namespace agent_ui::catalog {
 constexpr int kSlots = 8;
-constexpr size_t kLimit = 16376;
+constexpr size_t kLimit = 32768;
 struct Entry {
     char id[48];
     char name[40];

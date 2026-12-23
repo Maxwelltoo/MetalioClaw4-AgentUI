@@ -5,9 +5,9 @@ from pathlib import Path
 import re
 import struct
 
-MAX_SCRIPT = 16376 - 104
+MAX_PACKAGE = 32768
+MAX_SCRIPT = MAX_PACKAGE - 104
 MAX_ASSETS = 12288
-MAX_PACKAGE = 16376
 
 
 def pack_icon(path):

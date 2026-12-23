@@ -29,6 +29,10 @@ extern "C" size_t metalio_rx_report(char*,size_t,bool);
 namespace agent_ui {
 namespace {
 constexpr size_t limit = 12288, chunk = 16384;
+// Incoming installs use one complete record. Only outgoing frames are chunked.
+constexpr size_t requestMax = catalog::kLimit + 5 + 16;
+constexpr size_t responseMax = 4 + chunk + 16;
+constexpr size_t wireCapacity = requestMax > responseMax ? requestMax : responseMax;
 constexpr int port = 8792;
 std::atomic<bool> invalid{false};
 SemaphoreHandle_t finished;
@@ -127,7 +131,7 @@ void Serve(int fd) {
     uint32_t size;
     if (!s.Open(fd) || !Transfer(fd,&size,4,false)) return;
     size=ntohl(size);
-    if (size<21 || size>catalog::kLimit+21 || !Transfer(fd,wire,size,false)) return;
+    if (size<21 || size>requestMax || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
     if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
     constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver","clock"};
@@ -213,7 +217,7 @@ void Serve(int fd) {
 }
 void Server(void*) {
     plain=static_cast<uint8_t*>(heap_caps_malloc(catalog::kLimit+5,MALLOC_CAP_SPIRAM));
-    wire=static_cast<uint8_t*>(heap_caps_malloc(chunk+20,MALLOC_CAP_SPIRAM));
+    wire=static_cast<uint8_t*>(heap_caps_malloc(wireCapacity,MALLOC_CAP_SPIRAM));
     finished=xSemaphoreCreateBinary();
     history=static_cast<char (*)[192]>(heap_caps_calloc(64,192,MALLOC_CAP_SPIRAM));
     boot_id=esp_random();
