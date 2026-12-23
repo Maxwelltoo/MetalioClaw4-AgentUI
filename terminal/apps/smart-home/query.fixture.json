@@ -1,0 +1,182 @@
+{
+  "rooms": [
+    {
+      "id": "ca978112ca1bbdca",
+      "name": "书房",
+      "count": 5,
+      "online": 4
+    },
+    {
+      "id": "3e23e8160039594a",
+      "name": "起居室",
+      "count": 5,
+      "online": 3
+    },
+    {
+      "id": "2e7d2c03a9507ae2",
+      "name": "阳台",
+      "count": 2,
+      "online": 1
+    }
+  ],
+  "devices": [
+    {
+      "id": "365573f6dbce7cb0",
+      "room": "ca978112ca1bbdca",
+      "area": "书房",
+      "name": "台灯",
+      "kind": "灯光",
+      "value": "关闭",
+      "online": true
+    },
+    {
+      "id": "7a53069f4b28b8e8",
+      "room": "ca978112ca1bbdca",
+      "area": "书房",
+      "name": "吊灯",
+      "kind": "灯光",
+      "value": "开启 70%",
+      "online": true
+    },
+    {
+      "id": "285c85f4cee8e114",
+      "room": "ca978112ca1bbdca",
+      "area": "书房",
+      "name": "落地灯",
+      "kind": "灯光",
+      "value": "关闭",
+      "online": true
+    },
+    {
+      "id": "b8ba73bd63b39039",
+      "room": "ca978112ca1bbdca",
+      "area": "书房",
+      "name": "阅读灯",
+      "kind": "灯光",
+      "value": "开启 70%",
+      "online": true
+    },
+    {
+      "id": "6cbbb23441ad4138",
+      "room": "ca978112ca1bbdca",
+      "area": "书房",
+      "name": "壁灯",
+      "kind": "灯光",
+      "value": "离线",
+      "online": false
+    },
+    {
+      "id": "11f0dc662e5f966b",
+      "room": "3e23e8160039594a",
+      "area": "起居室",
+      "name": "台灯",
+      "kind": "灯光",
+      "value": "开启 70%",
+      "online": true
+    },
+    {
+      "id": "ff94ec335bd33c5e",
+      "room": "3e23e8160039594a",
+      "area": "起居室",
+      "name": "壁灯",
+      "kind": "灯光",
+      "value": "关闭",
+      "online": true
+    },
+    {
+      "id": "5b6a4f80c6b968df",
+      "room": "3e23e8160039594a",
+      "area": "起居室",
+      "name": "落地灯",
+      "kind": "灯光",
+      "value": "开启 70%",
+      "online": true
+    },
+    {
+      "id": "96c53c321d4e5a30",
+      "room": "3e23e8160039594a",
+      "area": "起居室",
+      "name": "吊灯",
+      "kind": "灯光",
+      "value": "离线",
+      "online": false
+    },
+    {
+      "id": "ab43a0cfb7157f7b",
+      "room": "3e23e8160039594a",
+      "area": "起居室",
+      "name": "阅读灯",
+      "kind": "灯光",
+      "value": "离线",
+      "online": false
+    },
+    {
+      "id": "39ed8121590ffdfe",
+      "room": "2e7d2c03a9507ae2",
+      "area": "阳台",
+      "name": "阅读灯",
+      "kind": "灯光",
+      "value": "关闭",
+      "online": true
+    },
+    {
+      "id": "e13a7708bbe918cc",
+      "room": "2e7d2c03a9507ae2",
+      "area": "阳台",
+      "name": "落地灯",
+      "kind": "灯光",
+      "value": "离线",
+      "online": false
+    }
+  ],
+  "detail": [
+    {
+      "id": "b8ba73bd63b39039",
+      "changed": "12-31 08:00"
+    },
+    {
+      "id": "285c85f4cee8e114",
+      "changed": "12-31 08:05"
+    },
+    {
+      "id": "6cbbb23441ad4138",
+      "changed": "12-31 08:10"
+    },
+    {
+      "id": "7a53069f4b28b8e8",
+      "changed": "12-31 08:15"
+    },
+    {
+      "id": "365573f6dbce7cb0",
+      "changed": "12-31 08:20"
+    },
+    {
+      "id": "ab43a0cfb7157f7b",
+      "changed": "12-31 08:25"
+    },
+    {
+      "id": "5b6a4f80c6b968df",
+      "changed": "12-31 08:30"
+    },
+    {
+      "id": "ff94ec335bd33c5e",
+      "changed": "12-31 08:35"
+    },
+    {
+      "id": "96c53c321d4e5a30",
+      "changed": "12-31 08:40"
+    },
+    {
+      "id": "11f0dc662e5f966b",
+      "changed": "12-31 08:45"
+    },
+    {
+      "id": "39ed8121590ffdfe",
+      "changed": "12-31 08:50"
+    },
+    {
+      "id": "e13a7708bbe918cc",
+      "changed": "12-31 08:55"
+    }
+  ]
+}

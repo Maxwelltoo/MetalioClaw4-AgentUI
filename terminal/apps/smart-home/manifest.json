@@ -1,0 +1,24 @@
+{
+  "id": "io.metalio.smart-home",
+  "name": "智能家居",
+  "entry": "main.lua",
+  "version": "0.2.0",
+  "capabilities": [
+    "data.smart-home"
+  ],
+  "collector": {
+    "ttl_s": 30,
+    "query": {
+      "rooms": [],
+      "devices": [
+        "room",
+        "kind",
+        "online",
+        "id"
+      ],
+      "detail": [
+        "id"
+      ]
+    }
+  }
+}

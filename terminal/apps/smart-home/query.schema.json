@@ -1,0 +1,120 @@
+{
+  "type": "object",
+  "properties": {
+    "rooms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "online": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "count",
+          "online"
+        ]
+      }
+    },
+    "devices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "room": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "area": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 38
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "online": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "room",
+          "area",
+          "name",
+          "kind",
+          "value",
+          "online"
+        ]
+      }
+    },
+    "detail": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "changed": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "changed"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "rooms",
+    "devices",
+    "detail"
+  ]
+}
