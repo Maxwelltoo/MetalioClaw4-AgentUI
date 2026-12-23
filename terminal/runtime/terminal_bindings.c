@@ -366,8 +366,16 @@ static int module(lua_State *L)
 }
 static int boot(lua_State *L)
 {
-    /* Minimal base. Avoid loading IO, package, debug or arbitrary source loaders. */
+    /* Small deterministic Lua surface. Keep IO, package, debug and loaders closed. */
     luaL_requiref(L, "_G", luaopen_base, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_TABLIBNAME, luaopen_table, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_MATHLIBNAME, luaopen_math, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_UTF8LIBNAME, luaopen_utf8, 1);
     lua_pop(L, 1);
     const char *omit[] = {"dofile", "loadfile", "load", "pcall", "xpcall", "setmetatable", "collectgarbage", NULL};
     for (int i = 0; omit[i]; i++) { lua_pushnil(L); lua_setglobal(L, omit[i]); }

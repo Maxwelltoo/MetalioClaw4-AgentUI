@@ -1,10 +1,11 @@
 -- Browser-side host. Keep the shared application byte-for-byte unchanged.
 local lv, system = require('lvgl'), require('system')
+local host_utf8, host_package = utf8, package
 local function chunks(text,width)
-    assert(#text<=1024 and width>=32 and width<=128 and utf8.len(text))
+    assert(#text<=1024 and width>=32 and width<=128 and host_utf8.len(text))
     local result,first={},1
-    for start,code in utf8.codes(text) do
-        if start-first+#utf8.char(code)>width then
+    for start,code in host_utf8.codes(text) do
+        if start-first+#host_utf8.char(code)>width then
             result[#result+1]=text:sub(first,start-1);first=start
         end
     end
@@ -13,10 +14,10 @@ local function chunks(text,width)
 end
 local pending, exiting, count = nil, false, 0
 local timer, subscribed, message
-package.loaded.terminal = {
+host_package.loaded.terminal = {
     theme=adapter.theme, ring=adapter.ring, keyboard_visible=adapter.keyboard_visible,
     contains=function(s,needle) return s:find(needle,1,true)~=nil end,
-    fits=function(s) return type(s)=='string' and #s<=1024 and s:find('%S')~=nil and (utf8.len(s) or 257)<=256 end,
+    fits=function(s) return type(s)=='string' and #s<=1024 and s:find('%S')~=nil and (host_utf8.len(s) or 257)<=256 end,
     chunks=chunks,
     voice=inbox and inbox.voice or function() return 'unavailable' end,
     every = function(ms, callback)
@@ -39,7 +40,7 @@ package.loaded.terminal = {
         if pending or exiting then return false, 'busy' end
         local isInbox=inbox and name=='agent.inbox'
         if name == 'session.send' or isInbox then
-            if type(text)~='string' or #text<1 or #text>128 or text:find('%z') or not utf8.len(text) then
+            if type(text)~='string' or #text<1 or #text>128 or text:find('%z') or not host_utf8.len(text) then
                 return false, 'invalid_argument'
             end
         elseif argc==3 then return false, 'invalid_argument' end
@@ -50,6 +51,16 @@ package.loaded.terminal = {
     end,
     exit = function() exiting=true; pending=nil; subscribed=false; return true end
 }
+-- Match the board runtime after host modules are loaded. Apps see base,
+-- string, table, math, utf8 and the terminal/lvgl bindings. Unsupported libraries
+-- stay absent so simulator tests expose board-incompatible applications.
+local board_terminal=host_package.loaded.terminal
+_G.io=nil; _G.os=nil; _G.debug=nil; _G.package=nil
+_G.require=function(name)
+    if name=='lvgl' then return lv end
+    if name=='terminal' then return board_terminal end
+    error('unknown module')
+end
 dofile('/app/main.lua')
 while not exiting do
     lv.process_events(15)
