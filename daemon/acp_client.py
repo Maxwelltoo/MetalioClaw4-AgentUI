@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import secrets
 import signal
 import sqlite3
@@ -69,6 +70,27 @@ class Client:
         if not row:
             raise ValueError('unknown session')
         return row
+
+    def delete_session(self, ref):
+        if not re.fullmatch('[0-9a-f]{12}',ref): raise ValueError('invalid session')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row=self.session(ref)
+            if ref in self.tasks or ref in self.permissions or row['state'] in ('running','waiting','cancelling'):
+                raise ValueError('busy')
+            # Retain operation IDs so replay cannot recreate a deleted conversation.
+            self.db.execute('UPDATE creations SET ref=NULL WHERE ref=?',(ref,))
+            self.db.execute('DELETE FROM unread WHERE ref=?',(ref,))
+            self.db.execute('DELETE FROM events WHERE ref=?',(ref,))
+            self.db.execute('DELETE FROM sessions WHERE ref=?',(ref,))
+            self.db.execute('COMMIT')
+        except BaseException:
+            self.db.execute('ROLLBACK')
+            raise
+        self.live.pop(row['sid'],None)
+        self.options.pop(ref,None)
+        for key,part in list(getattr(self,'pending_parts',{}).items()):
+            if part[1]==ref: del self.pending_parts[key]
 
     def history(self, ref, after=0, limit=100):
         self.session(ref)

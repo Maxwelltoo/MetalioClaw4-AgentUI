@@ -32,6 +32,46 @@ class Tasks(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
         return self.c.permissions[ref]['token']
 
+    async def test_delete_idle_session(self):
+        c=self.c
+        create='create 0123456789abcdef'
+        ref=(await route(c,create))['ref']
+        other=await c.new()
+        c.event(ref,'agent','test')
+        c.finish(ref,'end_turn')
+        with self.assertRaises(ValueError): await route(c,'delete invalid')
+        for state in ('running','waiting','cancelling'):
+            c.state(ref,state)
+            with self.assertRaises(ValueError): await route(c,'delete '+ref)
+            self.assertTrue(c.history(ref) and c.unread(ref))
+        c.state(ref,'end_turn')
+        self.assertEqual(await route(c,'delete '+ref),{'deleted':ref})
+        with self.assertRaises(ValueError): await route(c,create)
+        self.assertNotIn(ref,c.live.values())
+        self.assertNotIn(ref,c.options)
+        self.assertIsNone(c.unread(ref))
+        self.assertFalse(c.db.execute('SELECT 1 FROM events WHERE ref=?',(ref,)).fetchone())
+        self.assertEqual([r['ref'] for r in c.rows()],[other])
+
+    async def test_device_delete_receipt_and_rollback(self):
+        c=self.c
+        ref=await c.new()
+        sid=c.session(ref)['sid']
+        c.event(ref,'agent','test')
+        c.finish(ref,'end_turn')
+        path=str(self.root/'inbox.sock')
+        message=('delete '+ref).encode()
+        server=await asyncio.start_unix_server(lambda r,w:handle(c,r,w),path)
+        async with server:
+            with patch('inbox.address',return_value=path):
+                c.db.execute("CREATE TRIGGER refuse BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'test'); END")
+                self.assertEqual(await asyncio.to_thread(device,message),(2,b''))
+                self.assertEqual(c.live[sid],ref)
+                self.assertTrue(c.history(ref) and c.unread(ref))
+                c.db.execute('DROP TRIGGER refuse')
+                self.assertEqual(await asyncio.to_thread(device,message),(0,pack({'deleted':ref})))
+                self.assertEqual(json.loads((await asyncio.to_thread(device,b'list 0'))[1])['rows'],[])
+
     async def test_offline_receipts(self):
         c=self.c
         ref=await c.new()

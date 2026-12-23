@@ -116,7 +116,12 @@ async def route(c,line):
         return {'active': c.profile, 'agents': [{'id': name, 'available': True} for name in discover(Path.home())]}
     if len(args)==2 and args[0]=='options':
         c.session(args[1])
-        await c.restore(args[1])
+        try:
+            await c.restore(args[1])
+        except (RuntimeError,ValueError,KeyError,OSError,asyncio.TimeoutError):
+            await c.start()
+            result=await c.call('session/new',dict(cwd=c.cwd,mcpServers=[]))
+            c.options[args[1]]=result.get('configOptions',[])
         return {'ref': args[1], 'profile': c.profile, 'configOptions': config_summary(c.options.get(args[1], []))}
     if len(args)==3 and args[0]=='mode':
         await c.set_mode(args[1],args[2])
@@ -136,6 +141,9 @@ async def route(c,line):
                     running=sum(r['state'] in ('running','cancelling') for r in rows),
                     unread=sum(bool(r['revision']) for r in rows))
     if len(args)==2 and args[0]=='view': return view(c,args[1])
+    if len(args)==2 and args[0]=='delete':
+        c.delete_session(args[1])
+        return {'deleted':args[1]}
     if len(args)==2 and args[0]=='cancel': c.cancel(args[1])
     elif len(args)==3 and args[0] in ('allow_once','cancel_permission'):
         c.decide(args[1],args[2],'allow_once' if args[0]=='allow_once' else 'cancel')
