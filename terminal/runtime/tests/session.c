@@ -76,12 +76,12 @@ static const char *fake_voice(const char *action, const char *value, const char 
 static void press_key(lv_obj_t *root, int index) {
     lv_obj_t *target=lv_obj_get_child(root,4+index);
     lv_obj_update_layout(root);
-    CHECK(target && lv_obj_get_x(target)<720 && lv_obj_get_y(target)>=62);
+    CHECK(target && !lv_obj_has_flag(target,LV_OBJ_FLAG_HIDDEN) && lv_obj_get_x(target)<720 && lv_obj_get_y(target)>=62);
     lv_obj_send_event(target,LV_EVENT_CLICKED,NULL);
     for (int n=0;n<3;n++) {lv_tick_inc(20);lv_timer_handler();}
     CHECK(terminal_bindings_alive());
 }
-static unsigned parts, allowed, receipts;
+static unsigned parts, allowed, receipts, windows, options, configs;
 static bool inbox_offline;
 static bool ask;
 static int op;
@@ -117,6 +117,14 @@ static void *remote_begin(const char *name, const char *text, size_t n) {
             "{\"ref\":\"jkl\",\"title\":\"整理本周报告\",\"state\":\"running\",\"unread\":false}]}";
         const char *history = "{\"ref\":\"abc\",\"first\":2,\"total\":6,\"roles\":[\"user\",\"agent\",\"user\",\"agent\"],\"blocks\":[\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\",\"a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\"],\"state\":\"end_turn\",\"op\":\"abcdef0123456789\"}";
         const char *raw = !strncmp(text,"list ",5) ? list : history;
+        if (!strncmp(text,"window ",7)) ++windows;
+        if (!strcmp(text,"options abc")) {
+            ++options;
+            raw="{\"profile\":\"codex\",\"configOptions\":[{\"id\":\"reasoning_effort\",\"currentValue\":\"medium\","
+                "\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]}";
+        }
+        if (!strncmp(text,"config ",7)) { CHECK(!strcmp(text,"config abc reasoning_effort high")); ++configs; }
+        CHECK(strncmp(text,"delete ",7));
         if (!strcmp(text,"window abc -1 8 0123456789abcdef")) ++receipts;
         if (!strncmp(text,"part ",5)) {
             CHECK(n<=128);
@@ -456,11 +464,28 @@ int main(int argc, char **argv) {
             lv_obj_t *root=lv_obj_get_child(parent,0);
             lv_obj_t *chat=lv_obj_get_child(root,4);
             CHECK(ring_mode==3 && strstr(lv_label_get_text(lv_obj_get_child(root,1)),"未读 2"));
-            CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(root,14)),"新回复"));
+            CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(root,19)),"新回复"));
             lv_obj_send_event(lv_obj_get_child(root,6),LV_EVENT_CLICKED,NULL);
             for(int n=0;n<5;n++){lv_tick_inc(20);lv_timer_handler();}
             CHECK(terminal_bindings_alive() && lv_obj_get_scroll_y(chat)>0);
+            lv_obj_t *back=lv_obj_get_child(root,9);
+            CHECK(lv_obj_get_x(back)==34 && lv_obj_get_y(back)==612);
+            press_key(root,9);
+            CHECK(lv_obj_has_flag(chat,LV_OBJ_FLAG_HIDDEN));
+            CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(root,0)),"删除会话"));
+            press_key(root,6);
+            CHECK(!lv_obj_has_flag(chat,LV_OBJ_FLAG_HIDDEN));
             lv_obj_scroll_to_y(chat,60,LV_ANIM_OFF);
+            press_key(root,4);
+            unsigned before=windows;
+            for (int j=0;j<25;j++){lv_tick_inc(155);lv_timer_handler();}
+            CHECK(windows==before && options==1 && !configs);
+            CHECK(lv_obj_has_flag(chat,LV_OBJ_FLAG_HIDDEN));
+            CHECK(lv_obj_has_flag(lv_obj_get_child(root,12),LV_OBJ_FLAG_HIDDEN));
+            press_key(root,1); CHECK(!configs);
+            press_key(root,3); CHECK(configs==1 && options==2);
+            press_key(root,5);
+            CHECK(!lv_obj_has_flag(chat,LV_OBJ_FLAG_HIDDEN));
             for(int n=0;n<5;n++){lv_tick_inc(300);lv_timer_handler();}
             CHECK(lv_obj_get_scroll_y(chat)==60 && !receipts);
             press_key(root,7);

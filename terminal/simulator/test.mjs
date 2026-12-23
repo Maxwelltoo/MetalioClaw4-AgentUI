@@ -40,6 +40,7 @@ try {
    return canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(60,268,600,56).data).join(','));
  }
  const runs=[];
+ if (!process.argv.includes('--inbox')) {
  for(let i=0;i<2;i++){
    await page.evaluate(()=>{window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n)});
    await wait('M1_READY');
@@ -106,6 +107,7 @@ try {
      await click(350,slug==='cards'?420:654);await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug,{timeout:5000});
    }
    await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+ }
  }
  const path='../apps/inbox/main.lua', inboxScript=readFileSync(path);
  await page.evaluate(({bytes,host})=>{
@@ -203,6 +205,17 @@ try {
  const voiceTap=(x,y,mode)=>tapUntil(x,y,'VOICE_SIMULATED '+mode);
  const inboxTap=(x,y,cmd)=>tapUntil(x,y,'INBOX_SIMULATED '+cmd);
  const keyboardPixels=()=>canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(0,410,720,186).data).join(','));
+ await inboxTap(320,104,'options');await capture('settings');
+ const stable=await log();await page.waitForTimeout(2200);await capture('settingsStill');
+ assert.equal(frames.settings,frames.settingsStill);
+ assert.equal((await log()).split('INBOX_PENDING window').length,stable.split('INBOX_PENDING window').length);
+ await click(312,196);await capture('choices');assert.notEqual(frames.settings,frames.choices);
+ await click(605,655);await capture('choicesMore');assert.notEqual(frames.choices,frames.choicesMore);
+ await click(210,655);await inboxTap(308,421,'config');await nextReply('options');
+ await click(76,654);await nextReply('window');
+ await click(398,105);await capture('deleteConfirm');await click(251,654);await nextReply('window');
+ assert.ok(!(await log()).includes('INBOX_SIMULATED delete'));
+ assert.equal(sha(await chatPixels()),initialChat);
  await voiceTap(644,105,'playing');await capture('playback');
  await voiceTap(644,105,'idle');
  await voiceTap(544,105,'armed');await capture('armed');

@@ -68,6 +68,10 @@ local function extend(obj,kind)
     local methods=getmetatable(obj).__index
     if methods._metalio then return end
     methods._metalio=true
+    methods.show=function(o,visible)
+        assert(type(visible)=='boolean')
+        if visible then o:clear_flag('HIDDEN') else o:add_flag('HIDDEN') end
+    end
     local style,size,set_text=methods.set_style,methods.set_size,methods.set_text
     local function caption(o,text)
         local icon=iconLabels[o]

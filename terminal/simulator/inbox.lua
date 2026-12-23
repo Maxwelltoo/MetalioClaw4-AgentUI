@@ -39,6 +39,9 @@ local function voice(action)
     if mode=='result' then return mode,'请规划一条 20 公里的路线。' end
     return mode
 end
+local config={{id='reasoning_effort',currentValue='medium',options={
+    {value='low'},{value='medium'},{value='high'},{value='xhigh'},{value='minimal'}
+}}}
 local parts,serial={},0
 local function request(query)
     local cmd,ref=query:match('^(%S+) (%S+)')
@@ -68,6 +71,12 @@ local function request(query)
     local item
     for _,entry in ipairs(items) do if entry.ref==ref then item=entry end end
     if not item then return nil,'unavailable' end
+    if cmd=='options' then return {profile='codex',configOptions=config} end
+    if cmd=='config' then
+        assert(query=='config '..item.ref..' reasoning_effort high')
+        config[1].currentValue='high'
+        return {ref=ref}
+    end
     if cmd=='part' then
         local key,index,last,text=query:match('^part %S+ (%S+) (%d+) ([01]) (.+)$')
         if index=='0' then parts[key]={} end
