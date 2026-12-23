@@ -160,8 +160,19 @@ class Service:
         if (version != 1 or (op > 6 and op not in (CLOCK, 10)) or (level > 100 and level != 255) or charging > 1 or
                 size > 128 or any(request[9+size:]) or (op not in (3,5,6,10) and size)):
             return DENIED, b''
-        if op == 5 and payload not in self.sources:
-            return DENIED, b''
+        if op == 5:
+            slug, separator, body = payload.partition(b'\0')
+            source = self.sources.get(slug)
+            if source is None:
+                return DENIED, b''
+            if separator:
+                query = getattr(source, 'query', None)
+                if query is None:
+                    return DENIED, b''
+                try:
+                    params = query.parse(slug, body)
+                except ValueError:
+                    return DENIED, b''
         if op == 3:
             try:
                 if not valid_text(payload):
@@ -185,8 +196,7 @@ class Service:
             from inbox import device
             return device(payload)
         if op == 5:
-            source = self.sources.get(payload)
-            return source.get() if source else (DENIED, b'')
+            return query.get(params) if separator else source.get()
         if op == 1:
             return self.metrics()
         if op == 2:

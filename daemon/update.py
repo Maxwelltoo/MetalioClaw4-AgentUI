@@ -1,6 +1,7 @@
 """Update a paired user service via SSH. No credentials or actual samples are copied."""
 import argparse
 from pathlib import Path
+import json
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,11 +48,18 @@ print('active, prior release retained:',backup.name)
 
 
 def bundle():
-    files = {name:(ROOT/'daemon'/name).read_bytes() for name in ('metalio.py','actions.py','home_actions.py','sources.py','acp_client.py','inbox.py','conversation.py','agent_catalog.py','hardware_mcp.py','voice_wire.py','speech.py')}
+    files = {name:(ROOT/'daemon'/name).read_bytes() for name in ('metalio.py','actions.py','home_actions.py','sources.py','queries.py','acp_client.py','inbox.py','conversation.py','agent_catalog.py','hardware_mcp.py','voice_wire.py','speech.py')}
     files['collect.py'] = (APPS/'nas-monitor/collect.py').read_bytes()
     for app in ('today','health','magpie','cards','nas-monitor'):
         for name in ('manifest.json','schema.json','collect.py'):
             files[f'collectors/{app}/{name}'] = (APPS/app/name).read_bytes()
+        manifest = json.loads(files[f'collectors/{app}/manifest.json'])
+        if 'query' in manifest['collector']:
+            for name in ('query.py','query.schema.json'):
+                path = APPS/app/name
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(f'invalid query file for {app}: {name}')
+                files[f'collectors/{app}/{name}'] = path.read_bytes()
     return files
 
 

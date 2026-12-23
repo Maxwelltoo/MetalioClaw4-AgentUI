@@ -55,6 +55,21 @@ def pack(value):
     return raw
 
 
+def schema_validator(schema):
+    def local(node):
+        if isinstance(node, dict):
+            for field, child in node.items():
+                if field in ('$ref', '$dynamicRef', '$recursiveRef') and not str(child).startswith('#/'):
+                    raise ValueError('external schema reference')
+                local(child)
+        elif isinstance(node, list):
+            for child in node:
+                local(child)
+    local(schema)
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
 class Collector:
     def __init__(self, directory):
         self.directory = directory
@@ -67,18 +82,11 @@ class Collector:
                 'data.'+name not in manifest['capabilities'] or manifest['id'] != 'io.metalio.'+name):
             raise ValueError('manifest')
         schema = json.loads((directory/'schema.json').read_bytes())
-        def local(node):
-            if isinstance(node, dict):
-                for field, child in node.items():
-                    if field in ('$ref', '$dynamicRef', '$recursiveRef') and not str(child).startswith('#/'):
-                        raise ValueError('external schema reference')
-                    local(child)
-            elif isinstance(node, list):
-                for child in node:
-                    local(child)
-        local(schema)
-        Draft202012Validator.check_schema(schema)
-        self.validator = Draft202012Validator(schema)
+        self.validator = schema_validator(schema)
+        self.query = None
+        if 'query' in manifest['collector']:
+            from queries import Query
+            self.query = Query(directory, manifest['collector']['query'], self.ttl)
 
     def run(self):
         r = subprocess.run(['/usr/bin/python3','-I',str(self.directory/'collect.py')], timeout=12,
