@@ -191,6 +191,28 @@ asyncio.run(run())
         second=await route(c,'notices')
         self.assertEqual(second['unread'],1); self.assertNotEqual(second['revision'],first['revision'])
 
+    async def test_alert_revision_tracks_only_pending_events(self):
+        c=self.c
+        ref,other=await c.new(),await c.new()
+        c.finish(ref,'end_turn')
+        async def version(): return (await route(c,'notices'))['revision']
+        original=await version()
+        c.state(other,'running')
+        self.assertEqual((await route(c,'notices'))['running'],1)
+        self.assertEqual(await version(),original)
+        c.state(other,'idle')
+        c.state(ref,'running')
+        self.assertEqual(await version(),original)
+        c.finish(ref,'end_turn')
+        self.assertNotEqual(await version(),original)
+        c.state(other,'waiting')
+        with patch.dict(c.permissions,{other:{'token':'first-approval'}}):
+            before=await version()
+            c.permissions[other]['token']='second-approval'
+            self.assertNotEqual(await version(),before)
+            self.assertNotIn('approval',json.dumps(await route(c,'notices')))
+        c.state(other,'idle')
+
     async def test_late_timer_cannot_grant(self):
         c=self.c
         ref=await c.new()

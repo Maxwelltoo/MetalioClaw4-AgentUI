@@ -109,7 +109,14 @@ async def route(c,line):
         waiting=sum(r['state']=='waiting' for r in rows)
         running=sum(r['state'] in ('running','cancelling') for r in rows)
         unread=sum(bool(r['revision']) for r in rows)
-        material='|'.join(f"{r['ref']}:{r['state']}:{r['revision'] or ''}" for r in rows)
+        # Order, activity and unrelated sessions must not retrigger a pending alert.
+        # Include the approval identity so successive prompts on one turn are distinct.
+        alerts=[]
+        for row in rows:
+            ref=row['ref']
+            if row['revision']: alerts.append(('unread',ref,row['revision']))
+            if row['state']=='waiting': alerts.append(('waiting',ref,c.permissions.get(ref,{}).get('token','')))
+        material=json.dumps(sorted(alerts),separators=(',',':'))
         revision=int.from_bytes(hashlib.sha256(material.encode()).digest()[:8],'big')
         return dict(waiting=waiting,running=running,unread=unread,revision=f'{revision:016x}')
     if args==['agents']:
