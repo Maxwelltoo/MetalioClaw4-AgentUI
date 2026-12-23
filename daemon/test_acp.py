@@ -79,6 +79,10 @@ class ACP(unittest.IsolatedAsyncioTestCase):
         first,again=await asyncio.gather(route(c,'create '+op),route(c,'create '+op))
         ref=first['ref']
         self.assertEqual(ref,again['ref']);self.assertEqual(len(c.rows()),1)
+        for response in (first,again):
+            self.assertEqual(response['blocks'],['开始一段新对话'])
+            self.assertEqual(response['roles'],['empty'])
+            self.assertEqual(response['total'],1)
         cmd='send '+ref+' '+first['op']+' '+'a'*93
         self.assertEqual(len(cmd),128)
         await route(c,cmd);await route(c,cmd)

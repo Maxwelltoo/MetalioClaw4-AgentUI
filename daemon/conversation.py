@@ -212,11 +212,11 @@ async def command(c,line):
             found=c.db.execute('SELECT ref FROM creations WHERE op=?',(op,)).fetchone()
             if found:
                 if not found[0]: raise ValueError('creation outcome unknown')
-                return reading(c,found[0])
+                return window(c,found[0],-1)
             c.db.execute('INSERT INTO creations VALUES(?,NULL)',(op,))
             ref=await c.new()
             c.db.execute('UPDATE creations SET ref=? WHERE op=?',(ref,op))
-            return reading(c,ref)
+            return window(c,ref,-1)
     if args[0]=='read' and len(args)==3:
         return reading(c,args[1],int(args[2]))
     if args[0]=='send' and len(args)==4:
