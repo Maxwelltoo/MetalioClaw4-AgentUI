@@ -306,10 +306,17 @@ def serve():
     sys.path.insert(0, str(base))
     from sources import registry
     service.sources = {name.encode(): src for name, src in registry(base/'collectors').items()}
+    # Only the registered smart-home reader needs these. Keep unrelated subprocesses clean.
+    home = {k: os.environ.pop(k) for k in ('HASS_SERVER','HASS_TOKEN') if k in os.environ}
     if os.environ.get('METALIO_HA_LIGHTS'):
         from home_actions import configure
         service.sources[b'home-lights'] = configure(service.actions)
         os.environ.pop('METALIO_HA_TOKEN', None)  # Never pass the credential to collectors.
+    if b'smart-home' in service.sources:
+        reader = service.sources[b'smart-home']
+        reader.env = dict(os.environ, **home)
+        if reader.query:
+            reader.query.env = reader.env
     path = socket_path()
     with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as local:
         tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

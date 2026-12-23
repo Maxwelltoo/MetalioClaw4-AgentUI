@@ -73,6 +73,7 @@ def schema_validator(schema):
 class Collector:
     def __init__(self, directory):
         self.directory = directory
+        self.env = None
         self.lock = threading.Lock()
         self.expiry, self.cache, self.day = 0, None, None
         manifest = json.loads((directory/'manifest.json').read_bytes())
@@ -89,7 +90,7 @@ class Collector:
             self.query = Query(directory, manifest['collector']['query'], self.ttl)
 
     def run(self):
-        r = subprocess.run(['/usr/bin/python3','-I',str(self.directory/'collect.py')], timeout=12,
+        r = subprocess.run(['/usr/bin/python3','-I',str(self.directory/'collect.py')], timeout=12, env=self.env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         if len(r.stdout)>3073:
             raise ValueError('oversize')

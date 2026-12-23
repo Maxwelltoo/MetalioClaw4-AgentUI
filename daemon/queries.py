@@ -25,10 +25,10 @@ def _text(value):
     return isinstance(value, str) and value.isprintable() and 1 <= len(value.encode('utf-8')) <= 32
 
 
-def _run(script):
+def _run(script, env=None):
     # No client input reaches the command, the script path, stdin or the environment.
     deadline = time.monotonic() + TIMEOUT
-    with subprocess.Popen(['/usr/bin/python3', '-I', '-B', str(script)], start_new_session=True,
+    with subprocess.Popen(['/usr/bin/python3', '-I', '-B', str(script)], start_new_session=True, env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc:
         try:
@@ -60,6 +60,7 @@ def _run(script):
 class Query:
     def __init__(self, directory, views, ttl):
         # Collector already validated directory.name against sources.NAME.
+        self.env = None
         self.slug = directory.name.encode('ascii')
         self.script = directory / 'query.py'
         schema_path = directory / 'query.schema.json'
@@ -115,7 +116,7 @@ class Query:
         return obj
 
     def _load(self):
-        data = _run(self.script)
+        data = _run(self.script, self.env)
         if not isinstance(data, dict) or data.keys() != self.views.keys():
             raise ValueError('snapshot views')
         count = 0

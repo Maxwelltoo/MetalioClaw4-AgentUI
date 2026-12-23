@@ -5,6 +5,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+EnvironmentFile=-%h/.config/metalio/homeassistant.env
 ExecStart=/usr/bin/python3 -I %h/.local/lib/metalio/metalio.py serve
 RuntimeDirectory=metalio
 RuntimeDirectoryMode=0700

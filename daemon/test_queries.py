@@ -201,7 +201,8 @@ class QueryTests(unittest.TestCase):
 
     def test_nonblocking_and_independent(self):
         started, release = Event(), Event()
-        def slow_collect(_script):
+        def slow_collect(_script, env):
+            self.assertIsNone(env)
             started.set()
             self.assertTrue(release.wait(3))
             return {'devices':self.rows, 'rooms':[]}
@@ -246,7 +247,7 @@ class QueryTests(unittest.TestCase):
 
     def test_bundle_only_declared_queries(self):
         root = self.root/'apps'
-        for app in ('today','health','magpie','cards','nas-monitor'):
+        for app in ('today','health','magpie','cards','nas-monitor','smart-home'):
             folder = root/app
             folder.mkdir(parents=True)
             for f in ('query.py','query.schema.json','schema.json','collect.py'):

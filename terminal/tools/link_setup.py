@@ -81,7 +81,8 @@ if __name__=='__main__':
     parser.add_argument('host',nargs='?')
     args=parser.parse_args()
     if args.action=='install':
-        files = runpy.run_path(str(ROOT/'daemon/update.py'))['bundle']()
+        # First install creates a new config directory. HA is opt-in on subsequent updates.
+        files = runpy.run_path(str(ROOT/'daemon/update.py'))['bundle'](include_home=False)
         unit = (ROOT/'daemon/metalio.service').read_bytes()
         program = f'files={files!r}\nunit_bytes={unit!r}\n'
         ssh(args.host,program+SETUP)
