@@ -1,0 +1,30 @@
+{
+  "devices": [
+    {"id":"d01","room":"书房","name":"书房传感器 01","online":true},
+    {"id":"d02","room":"书房","name":"书房传感器 02","online":true},
+    {"id":"d03","room":"书房","name":"书房传感器 03","online":true},
+    {"id":"d04","room":"书房","name":"书房传感器 04","online":true},
+    {"id":"d05","room":"书房","name":"书房传感器 05","online":true},
+    {"id":"d06","room":"书房","name":"书房传感器 06","online":false},
+    {"id":"d25","room":"客厅","name":"客厅传感器 25","online":true},
+    {"id":"d26","room":"客厅","name":"客厅传感器 26","online":true},
+    {"id":"d27","room":"客厅","name":"客厅传感器 27","online":true},
+    {"id":"d28","room":"客厅","name":"客厅传感器 28","online":true},
+    {"id":"d29","room":"客厅","name":"客厅传感器 29","online":true},
+    {"id":"d30","room":"客厅","name":"客厅传感器 30","online":false}
+  ],
+  "detail": [
+    {"id":"d01","name":"书房传感器 01","value":19,"unit":"摄氏度"},
+    {"id":"d02","name":"书房传感器 02","value":20,"unit":"摄氏度"},
+    {"id":"d03","name":"书房传感器 03","value":21,"unit":"摄氏度"},
+    {"id":"d04","name":"书房传感器 04","value":22,"unit":"摄氏度"},
+    {"id":"d05","name":"书房传感器 05","value":23,"unit":"摄氏度"},
+    {"id":"d06","name":"书房传感器 06","value":24,"unit":"摄氏度"},
+    {"id":"d25","name":"客厅传感器 25","value":19,"unit":"摄氏度"},
+    {"id":"d26","name":"客厅传感器 26","value":20,"unit":"摄氏度"},
+    {"id":"d27","name":"客厅传感器 27","value":21,"unit":"摄氏度"},
+    {"id":"d28","name":"客厅传感器 28","value":22,"unit":"摄氏度"},
+    {"id":"d29","name":"客厅传感器 29","value":23,"unit":"摄氏度"},
+    {"id":"d30","name":"客厅传感器 30","value":24,"unit":"摄氏度"}
+  ]
+}

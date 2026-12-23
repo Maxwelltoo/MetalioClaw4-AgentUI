@@ -1,0 +1,22 @@
+{
+  "id": "io.metalio.query-demo",
+  "name": "设备查询",
+  "entry": "main.lua",
+  "version": "0.1.0",
+  "capabilities": [
+    "data.query-demo"
+  ],
+  "collector": {
+    "ttl_s": 60,
+    "query": {
+      "devices": [
+        "room",
+        "id",
+        "online"
+      ],
+      "detail": [
+        "id"
+      ]
+    }
+  }
+}

@@ -24,3 +24,13 @@ enable_testing()
 add_executable(session_test tests/session.c)
 target_link_libraries(session_test PRIVATE terminal_runtime)
 add_test(NAME session COMMAND session_test)
+# The optional integration test also needs the Linux daemon dependencies.
+option(TEST_QUERY_BRIDGE "Run the Lua to Python collector integration" OFF)
+if(TEST_QUERY_BRIDGE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(query_test tests/query.c)
+    target_link_libraries(query_test PRIVATE terminal_runtime)
+    add_test(NAME query_bridge COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/query_bridge.py $<TARGET_FILE:query_test>)
+    set_tests_properties(query_bridge PROPERTIES TIMEOUT 30)
+endif()
