@@ -10,6 +10,10 @@ Use `widget:show(boolean)` on non-screen objects. Labels support `align` and `el
 
 `terminal.percent(text)` returns the integer part of a final percentage token in the range 0 through 100. `terminal.temperatures(text)` splits a collector range such as `-18 ~ 1 C` into two integers. Both return nil for invalid input.
 
+## Read-only data
+
+Use `terminal.request('data.demo', callback)` for a snapshot and `terminal.query('demo', {view='devices', limit=8}, callback)` for a page. Check for `terminal.query` on older firmware. The two calls share a single pending slot. See the [query contract](../../docs/data-query.md) for filters, continuation and error handling. Enable `-DTEST_QUERY_BRIDGE=ON` on Linux to exercise the real daemon with an in-memory LVGL display and synthetic collector.
+
 ## Native check
 
 From this directory, with a compiler, CMake, upstream LVGL and Lua sources available, run the following. `LUA_DIR` is the directory containing `lua.h` and the C sources. `LVGL_DIR` contains `lvgl.h` and `src/`. The test build uses default LVGL settings and an in-memory display.
