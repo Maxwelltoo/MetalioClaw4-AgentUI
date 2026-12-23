@@ -90,8 +90,11 @@ class AppDrawer {
         lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);
         lv_obj_set_style_pad_all(b,0,0);
         lv_obj_set_style_bg_color(b,lv_color_hex(item?c.surface:c.raised),0);
-        lv_obj_set_style_border_width(b,id==focused_?2:0,0);
-        lv_obj_set_style_border_color(b,lv_color_hex(c.accent),0);
+        // An inset outline keeps focused and unfocused content on the same grid.
+        lv_obj_set_style_border_width(b,0,0);
+        lv_obj_set_style_outline_width(b,id==focused_?2:0,0);
+        lv_obj_set_style_outline_pad(b,-2,0);
+        lv_obj_set_style_outline_color(b,lv_color_hex(c.accent),0);
         AttachButtonHaptic(b);
         lv_obj_set_user_data(b,reinterpret_cast<void*>(static_cast<intptr_t>(id)));
         lv_obj_add_event_cb(b,[](lv_event_t* event) {
