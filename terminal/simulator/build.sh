@@ -32,6 +32,23 @@ body=module.read_text()
 marker='    lua_lvgl_register_funcs(L, lua_lvgl_font_module_funcs);'
 if body.count(marker)!=1: raise SystemExit('unexpected ESP-Claw simulator module')
 module.write_text(body.replace(marker,marker+'\n    extern void metalio_bridge(lua_State *);\n    metalio_bridge(L);'))
+# Keep event callbacks on the pinned binding's deferred dispatch queue.
+events=module.with_name('lua_lvgl_events.c')
+body=events.read_text()
+marker='static const lua_lvgl_event_name_t s_event_names[] = {'
+if body.count(marker)!=1: raise SystemExit('unexpected ESP-Claw event table')
+body=body.replace(marker,marker+'''
+    {"gesture", LV_EVENT_GESTURE},
+    {"scroll", LV_EVENT_SCROLL},
+    {"press_lost", LV_EVENT_PRESS_LOST},''')
+# The direction is valid only during dispatch, not when Lua drains the queue.
+marker='    lua_lvgl_enqueue_sub_locked(sub);'
+if body.count(marker)!=1: raise SystemExit('unexpected ESP-Claw event trampoline')
+events.write_text(body.replace(marker,'''    if (sub->code == LV_EVENT_GESTURE && sub->record->type == LUA_LVGL_OBJ_SCREEN) {
+        lv_indev_t *dev = lv_indev_active();
+        sub->record->value_cache = dev ? lv_indev_get_gesture_dir(dev) : LV_DIR_NONE;
+    }
+'''+marker))
 cmake=root/'tools/lua_lvgl_web_sim/CMakeLists.txt'
 # The simulator's TinyTTF keeps each font size's entire source in WASM memory.
 cmake.write_text(cmake.read_text()+'\ntarget_sources(esp_claw_sim PRIVATE "${PROJECT_SOURCE_DIR}/../../../bridge.c")\n'

@@ -1,11 +1,18 @@
 -- Adapter over the pinned ESP-Claw LVGL binding. Uses the board's packed MA2
 -- bytes, not a separate collection of browser icons or an app-specific redraw.
 local lv = require('lvgl')
-assert(lv._scroll and lv._text_width,'Outdated simulator: run bash build.sh in terminal/simulator')
+assert(lv._scroll and lv._text_width and lv._control and lv._scale,'Outdated simulator: run bash build.sh in terminal/simulator')
 local colors={bg=0x101211,card=0x191c1a,raised=0x222624,text=0xf3f2ed,muted=0xa2a59f,
     accent=0xff6d00,ink=0x101211,warning=0xf0b449,danger=0xff5b51,green=0x5bdba0}
 local fonts,icons={},{}
 local screen,ring,keyboard,visible
+local listeners=setmetatable({},{__mode='k'})
+local function subscribe(o,event,fn)
+    local state=listeners[o]
+    assert(type(fn)=='function' and not state[event],'invalid or duplicate event')
+    state[event]=fn
+    return true
+end
 local function bitmap(bytes)
     if #bytes==0 then return end
     assert(bytes:sub(1,3)=='MA2')
@@ -44,6 +51,23 @@ end
 lv.create_screen=function(...)
     screen=make(...)
     screen:clear_flag('SCROLLABLE')
+    local methods=getmetatable(screen).__index
+    if not methods._metalio then
+        methods._metalio=true
+        local on=methods.on
+        methods.on=function(o,event,fn)
+            if event~='left' and event~='right' then return on(o,event,fn) end
+            if not listeners[o] then
+                listeners[o]={}
+                lv._gesture_dir(o) -- stop gesture bubbling at the screen
+                on(o,'gesture',function()
+                    local callback=listeners[o][lv._gesture_dir(o)]
+                    if callback then callback() end
+                end)
+            end
+            return subscribe(o,event,fn)
+        end
+    end
     return screen
 end
 local function focus(field,show)
@@ -61,9 +85,51 @@ local function displayImage(image,name)
     local i=assert(icons[name],'Unpackaged image')
     image:set_raw_argb8888(i.w,i.h,i.data)
     image:set_size(i.w,i.h)
+    return lv._image_updated(image)
 end
 -- Only labels explicitly opted into icons may translate @tokens from text.
 local iconLabels=setmetatable({},{__mode='k'})
+local function checkValue(kind,value)
+    if kind=='slider' then
+        assert(math.type(value)=='integer' and value>=0 and value<=100,'expected integer 0..100')
+    else
+        assert(type(value)=='boolean','expected boolean')
+    end
+end
+local function bindControl(o,kind,initial,on)
+    lv._control(o,kind=='slider')
+    local state={baseline=initial,visible=true}
+    listeners[o]=state
+    -- Dispatch through ESP-Claw's queue. A track tap changes value immediately
+    -- before release, so use the same preview/commit path as a continuous drag.
+    on(o,'value_changed',function()
+        if not state.visible then return end
+        local v=o:get_value()
+        if kind=='slider' then
+            if not state.tracking then return end
+            if state.preview then state.preview(v) end
+        elseif state.baseline~=v then
+            state.baseline=v
+            if state.commit then state.commit(v) end
+        end
+    end)
+    if kind=='slider' then
+        on(o,'pressed',function() state.tracking=state.visible end)
+        on(o,'released',function()
+            if not state.tracking then return end
+            local v=o:get_value()
+            local commit=state.baseline~=v
+            state.baseline,state.tracking=v,false
+            if commit and state.commit then state.commit(v) end
+        end)
+        on(o,'press_lost',function()
+            if not state.tracking then return end
+            state.tracking=false
+            o:set_value(state.baseline)
+            if state.preview then state.preview(state.baseline) end
+        end)
+    end
+end
 local function extend(obj,kind)
     local methods=getmetatable(obj).__index
     if methods._metalio then return end
@@ -71,6 +137,15 @@ local function extend(obj,kind)
     methods.show=function(o,visible)
         assert(type(visible)=='boolean')
         if visible then o:clear_flag('HIDDEN') else o:add_flag('HIDDEN') end
+        if listeners[o] then
+            local state=listeners[o]
+            state.visible=visible
+            if not visible and state.tracking then
+                state.tracking=false
+                o:set_value(state.baseline)
+            end
+        end
+        return true
     end
     local style,size,set_text=methods.set_style,methods.set_size,methods.set_text
     local function caption(o,text)
@@ -95,7 +170,7 @@ local function extend(obj,kind)
             s=copy
         end
         if type(s.font)=='string' then
-            local f=s.font
+            local f=s.font=='number' and 'large' or s.font
             if not fonts[f] then
                 assert(f=='small' or f=='large','unknown font')
                 fonts[f]=font(f=='small' and 18 or 56)
@@ -103,13 +178,32 @@ local function extend(obj,kind)
             local copy={};for k,v in pairs(s) do copy[k]=v end
             copy.font=fonts[f];s=copy
         end
+        if kind=='arc' then lv._arc(o,s.bg_color,s.text_color) end
         if kind=='bar' and s.text_color then lv._progress(o,s.text_color) end
+        if (kind=='slider' or kind=='switch') and s.text_color then
+            lv._control(o,kind=='slider',s.text_color)
+        end
         if icon and s.font then icon.font=s.font end
         local result=style(o,s)
         if refresh then caption(o,icon.text) end
         return result
     end
-    if kind=='label' then
+    if kind=='slider' or kind=='switch' then
+        methods._metalioOn=methods.on
+        local set=methods.set_value
+        methods.set_value=function(o,v)
+            checkValue(kind,v)
+            local state=listeners[o]
+            if state.tracking then return false end
+            local ok=set(o,v,false)
+            state.baseline=v
+            return ok
+        end
+        methods.on=function(o,event,fn)
+            assert(event=='commit' or (kind=='slider' and event=='preview'),'invalid control event')
+            return subscribe(o,event,fn)
+        end
+    elseif kind=='label' then
         methods.height=lv._measure
         methods.text_width=lv._text_width
         methods.set_text=caption
@@ -123,10 +217,10 @@ local function extend(obj,kind)
         end
     elseif kind=='textarea' then
         methods.get_text=lv._input;methods.focus=focus
-    elseif kind=='image' then methods.set_src=displayImage
+    elseif kind=='image' then methods.set_src=displayImage;methods.scale=lv._scale
     elseif kind=='button' then methods.set_text=lv._symbol end
 end
-for _,kind in ipairs({'container','label','button','textarea','bar','image'}) do
+for _,kind in ipairs({'container','label','button','textarea','bar','image','arc','slider','switch'}) do
     local create=lv[kind]
     lv[kind]=function(parent,opts)
         local params={};for k,v in pairs(opts) do params[k]=v end
@@ -134,13 +228,23 @@ for _,kind in ipairs({'container','label','button','textarea','bar','image'}) do
         if kind=='textarea' then params.max_length=256 end
         if kind=='button' then params.text='' end
         if kind=='container' then params.scroll=nil end
-        if kind=='bar' then params.min=0;params.max=100 end
+        if kind=='bar' or kind=='arc' or kind=='slider' then params.min=0;params.max=100 end
+        if kind=='slider' or kind=='switch' then
+            assert(parent==screen,'controls require a screen parent')
+            assert(math.type(params.w)=='integer' and math.type(params.h)=='integer' and params.w>0 and params.h>0,'control size required')
+            if params.value==nil then params.value=kind=='slider' and 0 or false end
+            checkValue(kind,params.value)
+            if kind=='switch' then params.checked,params.value=params.value,nil end
+        end
         local o=create(parent,params)
         extend(o,kind)
-        if kind=='label' then iconLabels[o]={text=opts.text or ''}
+        if kind=='slider' or kind=='switch' then
+            bindControl(o,kind,o:get_value(),o._metalioOn)
+        elseif kind=='label' then iconLabels[o]={text=opts.text or ''}
         elseif kind=='container' then
             o:set_style({pad=0,border_width=0,bg_opa=0,radius=0})
             o:set_scroll({dir='ver',scrollbar='auto'})
+        elseif kind=='arc' then lv._arc(o)
         elseif kind=='image' then o:set_src(opts.src)
         elseif kind=='button' then
             o:set_style({pad=0,border_width=0,bg_opa=255})
@@ -165,4 +269,24 @@ local function setRing(mode)
     end
     current=mode;print('RING_SIMULATED '..mode);return true
 end
-return {theme=function() return colors end,ring=setRing,keyboard_visible=function() return not not visible end}
+-- Match the bounded parsing helpers in terminal_bindings.c. Window names may
+-- contain digits, so only the final space-delimited field is a percentage.
+local function percent(text)
+    if #text>256 then return nil end
+    local field=text:match('([^ ]+)%%$')
+    if not field then return nil end
+    local whole,frac=field:match('^(%d+)%.(%d+)$')
+    local n=tonumber(whole or field:match('^%d+$') or '')
+    if n and (n<100 or n==100 and not (frac and frac:find('[1-9]'))) then return n end
+    return nil
+end
+local function temperatures(text)
+    if #text>24 then return nil end
+    local lo,hi=text:match('^%s*([+-]?%d+)%s*~%s*([+-]?%d+)%s*C$')
+    if not lo or #lo>4 or #hi>4 then return nil end
+    lo,hi=tonumber(lo),tonumber(hi)
+    if lo>=-100 and lo<=hi and hi<=100 then return lo,hi end
+    return nil
+end
+return {theme=function() return colors end,ring=setRing,keyboard_visible=function() return not not visible end,
+    percent=percent,temperatures=temperatures}

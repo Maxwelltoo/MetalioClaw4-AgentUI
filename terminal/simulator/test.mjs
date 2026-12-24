@@ -40,7 +40,31 @@ try {
    return canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(60,268,600,56).data).join(','));
  }
  const runs=[];
- if (process.argv.includes('--smart-home')) {
+ if (process.argv.includes('--controls')) {
+   const path='../examples/controls-demo/main.lua';
+   await page.evaluate(({bytes,host})=>{
+     espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
+     window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
+   },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
+   await wait('QUERY_SIMULATED 2');
+   const region=(x,y,w,h)=>canvas.evaluate((c,rect)=>Array.from(c.getContext('2d').getImageData(...rect).data).join(','),[x,y,w,h]);
+   const level=()=>region(154,151,228,76);
+   const toggle=()=>region(418,153,254,74);
+   await capture('controls-first'); const initial=await level(), on=await toggle();
+   await click(603,183);await capture('controls-off');assert.notEqual(await toggle(),on);
+   await click(531,262);await capture('controls-tap');assert.notEqual(await level(),initial);
+   const selected=await region(34,331,652,74);
+   await click(363,368);await capture('controls-voice');assert.notEqual(await region(34,331,652,74),selected);
+   await click(230,546);await capture('controls-preset'); const preset=await level();
+   assert.notEqual(preset,initial);assert.equal(await toggle(),on);
+   await click(595,650);await capture('controls-confirm');
+   await click(604,183);await click(215,488);await capture('controls-cancel');
+   assert.equal(await level(),preset);assert.equal(await toggle(),on);
+   await click(595,650);await click(490,485);await capture('controls-reset');
+   assert.equal(await level(),initial);assert.equal(await region(34,331,652,74),selected);
+   await click(82,650);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
+   assert.deepEqual(errors,[]);console.log('Controls demo passed');
+ } else if (process.argv.includes('--smart-home')) {
    const path='../apps/smart-home/main.lua';
    await page.evaluate(({bytes,host})=>{
      espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
@@ -111,14 +135,14 @@ try {
    await click(552,518);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  }
  assert.notEqual(frames.battery,frames.storage);
- await page.evaluate(bytes=>{
-   espClawSim.mountBytes('/app/main.lua',bytes);
+ const nasPath='../apps/nas-monitor/main.lua';
+ await page.evaluate(({bytes,host})=>{
+   espClawSim.mountBytes('/app/main.lua',bytes);espClawSim.mountText('/app/host.lua',host);
    window.rc=undefined;espClawSim.runPath('/app/host.lua',true).then(n=>window.rc=n);
- },Array.from(readFileSync('../apps/nas-monitor/main.lua')));
- await wait('NAS_SIMULATED');
+ },{bytes:Array.from(readFileSync(nasPath)),host:hostFor(nasPath)});
+ await wait('DATA_SIMULATED data.nas-monitor');
  await capture('resources');
  await click(550,654);
- await page.waitForFunction(()=>document.querySelector('#log').value.split('NAS_SIMULATED').length>=3,null,{timeout:5000});
  await capture('tasks');
  assert.notEqual(frames.resources,frames.tasks);
  await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
@@ -130,13 +154,19 @@ try {
    },{bytes:Array.from(readFileSync(path)),host:hostFor(path)});
    await wait('DATA_SIMULATED data.'+slug);await capture(slug);
    if(slug==='magpie') {
-     for(const [x,suffix] of [[338,'models'],[480,'trend'],[622,'quota']]) {
-       await click(x,654);await capture(suffix);assert.notEqual(frames[slug],frames[suffix]);
-     }
+     // Trend is part of the summary. Compare content without the focused tab.
+     const body=async()=>sha(await canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(34,205,652,368).data).join(',')));
+     const summary=await body();
+     await click(410,654);await capture('models');const models=await body();
+     await click(590,654);await capture('quota');const quota=await body();
+     await click(255,244);await capture('quotaDetail');const detail=await body();
+     assert.equal(new Set([summary,models,quota,detail]).size,4,'distinct usage views');
+     await click(76,654);await capture('quotaBack');assert.equal(await body(),quota);
+     await click(228,654);await capture('trend');assert.equal(await body(),summary);
    } else {
      if(slug==='today') {
        // Compare content only. LVGL keeps the last focused tab highlighted.
-       const forecast=()=>canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(34,130,652,334).data).join(','));
+       const forecast=()=>canvas.evaluate(c=>Array.from(c.getContext('2d').getImageData(34,130,652,304).data).join(','));
        const first=sha(await forecast());
        const week=new Set([first]);
        for(let i=1;i<7;i++) {
@@ -147,8 +177,11 @@ try {
        assert.equal(week.size,7,'forecast tabs must select seven different days');
        await click(78,523);await capture('forecast1');
        assert.equal(sha(await forecast()),first,'return to first forecast');
+       assert.equal(frames.forecast1,frames.today,'return restores the entire weather panel');
      }
-     await click(350,slug==='cards'?420:654);await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug,{timeout:5000});
+     if(slug==='today')await click(656,96);
+     else await click(350,slug==='cards'?420:654);
+     await page.waitForFunction(name=>document.querySelector('#log').value.split('DATA_SIMULATED data.'+name).length>=3,slug,{timeout:5000});
    }
    await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
  }

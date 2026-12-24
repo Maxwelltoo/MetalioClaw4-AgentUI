@@ -72,6 +72,73 @@ static int progress(lua_State *L) {
     return 0;
 }
 
+static int image_scale(lua_State *L) {
+    lua_Integer scale = luaL_checkinteger(L, 2);
+    luaL_argcheck(L, scale >= 32 && scale <= 1024, 2, "invalid image scale");
+    lv_obj_t *o = widget(L, LUA_LVGL_OBJ_IMAGE);
+    lv_image_set_pivot(o, 0, 0);
+    lv_image_set_scale(o, (uint32_t)scale);
+    lua_lvgl_unlock();
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int image_updated(lua_State *L) {
+    lv_obj_t *o = widget(L, LUA_LVGL_OBJ_IMAGE);
+    // LVGL 9.5 samples scaled pixels relative to the current draw-buffer clip.
+    // Preserve the same origin as first paint when replacing a scaled source.
+    if (lv_image_get_scale(o) != LV_SCALE_NONE) lv_obj_invalidate(lv_obj_get_screen(o));
+    lua_lvgl_unlock();
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int arc(lua_State *L) {
+    int track = luaL_optinteger(L, 2, -1);
+    int active = luaL_optinteger(L, 3, -1);
+    lv_obj_t *o = widget(L, LUA_LVGL_OBJ_ARC);
+    if (lua_gettop(L) == 1) {
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_style(o, NULL, LV_PART_KNOB);
+        lv_arc_set_rotation(o, 135);
+        lv_arc_set_bg_angles(o, 0, 270);
+        lv_obj_set_style_arc_width(o, 12, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(o, 12, LV_PART_INDICATOR);
+        lv_obj_set_style_pad_all(o, 0, LV_PART_INDICATOR);
+    }
+    if (track >= 0) lv_obj_set_style_arc_color(o, lv_color_hex(track), LV_PART_MAIN);
+    if (active >= 0) lv_obj_set_style_arc_color(o, lv_color_hex(active), LV_PART_INDICATOR);
+    lua_lvgl_unlock();
+    return 0;
+}
+
+static int gesture_dir(lua_State *L) {
+    lua_lvgl_obj_ud_t *ud = lua_lvgl_check_ud(L, 1);
+    lv_obj_t *o = lua_lvgl_lock_widget(L, ud, LUA_LVGL_OBJ_SCREEN);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    int dir = ud->record->value_cache;
+    lua_lvgl_unlock();
+    lua_pushstring(L, dir == LV_DIR_LEFT ? "left" : dir == LV_DIR_RIGHT ? "right" : "");
+    return 1;
+}
+
+static int control(lua_State *L) {
+    bool slider = lua_toboolean(L, 2);
+    int color = luaL_optinteger(L, 3, -1);
+    lv_obj_t *o = widget(L, slider ? LUA_LVGL_OBJ_SLIDER : LUA_LVGL_OBJ_SWITCH);
+    if (color < 0) {
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_set_ext_click_area(o, slider ? 20 : 8);
+    } else {
+        lv_style_selector_t part = slider ? LV_PART_INDICATOR : (LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(o, lv_color_hex(color), part);
+        lv_obj_set_style_bg_opa(o, LV_OPA_COVER, part);
+        if (slider) lv_obj_set_style_bg_color(o, lv_color_hex(color), LV_PART_KNOB);
+    }
+    lua_lvgl_unlock();
+    return 0;
+}
+
 static int symbol(lua_State *L) {
     const char *name = luaL_checkstring(L, 2);
     static const struct { const char *key, *glyph; } icons[] = {
@@ -104,6 +171,8 @@ static int symbol(lua_State *L) {
 void metalio_bridge(lua_State *L) {
     static const luaL_Reg methods[] = {
         {"_measure",measure},{"_text_width",text_width},{"_auto",auto_height},{"_scroll",scroll},
+        {"_scale",image_scale},{"_image_updated",image_updated},{"_arc",arc},
+        {"_control",control},{"_gesture_dir",gesture_dir},
         {"_input",input_text},{"_progress",progress},{"_symbol",symbol},{NULL,NULL}
     };
     luaL_setfuncs(L, methods, 0);

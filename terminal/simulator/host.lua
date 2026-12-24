@@ -15,6 +15,8 @@ end
 local pending, exiting, count = nil, false, 0
 local timer, subscribed, message
 host_package.loaded.terminal = {
+    foreground=function() return not exiting end,
+    temperatures=adapter.temperatures, percent=adapter.percent,
     theme=adapter.theme, ring=adapter.ring, keyboard_visible=adapter.keyboard_visible,
     contains=function(s,needle) return s:find(needle,1,true)~=nil end,
     fits=function(s) return type(s)=='string' and #s<=1024 and s:find('%S')~=nil and (host_utf8.len(s) or 257)<=256 end,
@@ -67,6 +69,10 @@ local board_terminal=host_package.loaded.terminal
 _G.io=nil; _G.os=nil; _G.debug=nil; _G.package=nil
 _G.require=function(name)
     if name=='lvgl' then return lv end
+    if name=='controls' then
+        if not host_package.loaded.controls then host_package.loaded.controls=loadControls() end
+        return host_package.loaded.controls
+    end
     if name=='terminal' then return board_terminal end
     error('unknown module')
 end

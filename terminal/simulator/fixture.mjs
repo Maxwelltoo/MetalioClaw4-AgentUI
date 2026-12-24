@@ -36,5 +36,6 @@ export function hostFor(path) {
   const inbox=basename(base)==='inbox' ? readFileSync('inbox.lua','utf8') : 'return nil';
   return `local simulatedData=${literal(data)}\nlocal assetBytes=${literal(assetsFor(base))}\n`+
     `local queryFixtures=${literal(queryFixtures)}\nlocal prepareQuery=(function()\n${readFileSync('query.lua','utf8')}\nend)()\n`+
+    `local function loadControls()\n${readFileSync('../runtime/controls.lua','utf8')}\nend\n`+
     `local adapter=(function()\n${widgets}\nend)()\nlocal inbox=(function()\n${inbox}\nend)()\n${host}`;
 }
