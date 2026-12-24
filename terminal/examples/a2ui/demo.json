@@ -1,0 +1,32 @@
+{
+  "summary": "音响控制演示",
+  "messages": [
+    {"surfaceUpdate": {
+      "surfaceId": "panel",
+      "components": [
+        {"id": "root", "component": {"Column": {"children": {"explicitList": ["volume", "power", "mode", "battery", "apply", "details"]}}}},
+        {"id": "volume", "component": {"Slider": {"label": {"literalString": "音量"}, "value": {"path": "/volume"}, "action": {"name": "set_volume"}}}},
+        {"id": "power", "component": {"Switch": {"label": {"literalString": "电源"}, "value": {"path": "/power"}, "action": {"name": "set_power"}}}},
+        {"id": "mode", "component": {"Selector": {"label": {"literalString": "模式"}, "value": {"path": "/mode"}, "options": ["音乐", "人声", "影院"], "action": {"name": "set_mode"}}}},
+        {"id": "battery", "component": {"ProgressBar": {"label": {"path": "/meter"}, "value": {"literalNumber": 76}}}},
+        {"id": "apply", "component": {"Button": {"child": "caption", "action": {"name": "apply"}}}},
+        {"id": "caption", "component": {"Text": {"text": {"literalString": "应用设置"}}}},
+        {"id": "details", "component": {"List": {"children": {"explicitList": ["note", "info"]}}}},
+        {"id": "note", "component": {"Text": {"text": {"literalString": "模拟音响"}}}},
+        {"id": "info", "component": {"Card": {"child": "help"}}},
+        {"id": "help", "component": {"Text": {"text": {"literalString": "演示事件不会控制真实设备"}}}}
+      ]
+    }},
+    {"dataModelUpdate": {
+      "surfaceId": "panel",
+      "path": "/",
+      "contents": [
+        {"key": "volume", "valueNumber": 35},
+        {"key": "power", "valueBoolean": true},
+        {"key": "mode", "valueNumber": 1},
+        {"key": "meter", "valueString": "电量"}
+      ]
+    }},
+    {"beginRendering": {"surfaceId": "panel", "root": "root"}}
+  ]
+}

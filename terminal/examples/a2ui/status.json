@@ -1,0 +1,18 @@
+{
+  "summary": "任务概览",
+  "messages": [
+    {"surfaceUpdate": {"surfaceId": "panel", "components": [
+      {"id": "root", "component": {"Column": {"children": {"explicitList": ["title", "status", "reload"]}}}},
+      {"id": "title", "component": {"Text": {"text": {"literalString": "离线演示"}}}},
+      {"id": "status", "component": {"Card": {"child": "detail"}}},
+      {"id": "detail", "component": {"Text": {"text": {"path": "/state"}}}},
+      {"id": "reload", "component": {"Button": {"child": "caption", "action": {"name": "refresh"}}}},
+      {"id": "caption", "component": {"Text": {"text": {"path": "/caption"}}}}
+    ]}},
+    {"dataModelUpdate": {"surfaceId": "panel", "path": "/", "contents": [
+      {"key": "state", "valueString": "已完成 3 项任务"},
+      {"key": "caption", "valueString": "重新读取"}
+    ]}},
+    {"beginRendering": {"surfaceId": "panel", "root": "root"}}
+  ]
+}

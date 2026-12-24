@@ -99,6 +99,7 @@ class Service:
         self.sampler = sampler
         self.sources = {}
         self.releases = None
+        self.cards = None
         self.sample_lock = threading.Lock()
         self.sample = None
         self.expiry = 0
@@ -155,18 +156,36 @@ class Service:
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
             return DENIED, b''
 
+    def enable_cards(self, store):
+        store.register(self.actions)
+        self.cards = store
+
     def device(self, request):
         version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
         payload = request[9:9+size]
         if (version != 1 or (op > 6 and op not in (CLOCK, 10)) or (level > 100 and level != 255) or charging > 1 or
                 size > 128 or any(request[9+size:]) or (op not in (3,5,6,10) and size)):
             return DENIED, b''
+        panel = None
         if op == 5:
             slug, separator, body = payload.partition(b'\0')
             source = self.sources.get(slug)
             if source is None:
                 return DENIED, b''
-            if separator:
+            if separator and slug == b'cards' and self.cards is not None:
+                if len(body) > 96:
+                    return DENIED, b''
+                try:
+                    params = json.loads(body.decode('utf-8'), object_pairs_hook=strict_object)
+                except (ValueError, RecursionError):
+                    return DENIED, b''
+                if isinstance(params, dict) and params.get('view') == 'panels':
+                    if set(params) - {'view','index','page'} or any(
+                            type(n) is not int or not 1 <= n <= 2147483647
+                            for n in (params.get('index',1),params.get('page',1))):
+                        return DENIED, b''
+                    panel = (params.get('index',1),params.get('page',1))
+            if separator and panel is None:
                 query = getattr(source, 'query', None)
                 if query is None:
                     return DENIED, b''
@@ -197,6 +216,13 @@ class Service:
             from inbox import device
             return device(payload)
         if op == 5:
+            if panel is not None:
+                import sqlite3
+                from sources import pack
+                try:
+                    return OK, pack(self.cards.panel(*panel))
+                except (OSError, ValueError, sqlite3.Error):
+                    return UNAVAILABLE, b''
             return query.get(params) if separator else source.get()
         if op == 1:
             return self.metrics()
@@ -311,10 +337,23 @@ def serve():
     sys.path.insert(0, str(base))
     from sources import registry
     from collector_releases import Releases
+    from card_store import CardStore
+    service.enable_cards(CardStore())
+    class LegacyCards:
+        query = None
+        def get(self):
+            from sources import pack
+            path = Path.home()/'.local/share/metalio/cards.json'
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                return OK, pack(data)
+            except (OSError, ValueError, TypeError, RecursionError):
+                return UNAVAILABLE, b''
     for name in list(os.environ):
         if name.startswith('METALIO_APP_'):
             os.environ.pop(name)
     service.sources = {name.encode(): src for name, src in registry(base/'collectors').items()}
+    service.sources.setdefault(b'cards', LegacyCards())
     # Only the registered smart-home reader needs these. Keep unrelated subprocesses clean.
     home = {k: os.environ.pop(k) for k in ('HASS_SERVER','HASS_TOKEN') if k in os.environ}
     if os.environ.get('METALIO_HA_LIGHTS'):
@@ -345,7 +384,10 @@ def serve():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('op', choices=('serve',) + OPS)
+    if sys.argv[1:2] == ['cards']:
+        from card_cli import main as cards_main
+        return cards_main(sys.argv[2:])
+    parser.add_argument('op', choices=('serve', 'cards') + OPS, help='use cards --help for A2UI commands')
     parser.add_argument('text', nargs='?', help='session.send only, default reads one line from stdin')
     parser.add_argument('--session', choices=['default'], default='default')
     args = parser.parse_args()

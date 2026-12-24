@@ -37,7 +37,7 @@ host_package.loaded.terminal = {
         local slug,args,callback=...
         if select('#',...)~=3 or type(callback)~='function' then return false,'invalid_argument' end
         if pending or exiting then return false,'busy' end
-        local resolve=prepareQuery(slug,args)
+        local resolve=cards and slug=='cards' and args.view=='panels' and cards.query(args) or prepareQuery(slug,args)
         if not resolve then return false,'invalid_argument' end
         pending={resolve=resolve,callback=callback,due=system.millis()+250}
         return true
@@ -49,6 +49,10 @@ host_package.loaded.terminal = {
         elseif argc == 2 then callback,text=text,nil end
         if argc>3 or type(callback)~='function' then return false, 'invalid_argument' end
         if pending or exiting then return false, 'busy' end
+        if cards and name=='action.cards' and argc==3 then
+            pending={callback=function() callback(cards.action(text)) end,due=system.millis()+250,card=true}
+            return true
+        end
         local isInbox=inbox and name=='agent.inbox'
         if name == 'session.send' or isInbox then
             if type(text)~='string' or #text<1 or #text>128 or text:find('%z') or not host_utf8.len(text) then
@@ -85,9 +89,10 @@ while not exiting do
     end
     if pending and system.millis() >= pending.due then
         local callback, name, text = pending.callback, pending.name, pending.text
-        local resolve=pending.resolve
+        local resolve,card=pending.resolve,pending.card
         pending = nil
-        if resolve then
+        if card then callback()
+        elseif resolve then
             local v,why=resolve()
             callback(v,why)
             print('QUERY_SIMULATED '..(v and #v.items or why))

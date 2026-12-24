@@ -22,7 +22,7 @@ function literal(value) {
   if(typeof value==='boolean'||typeof value==='number')return String(value);
   throw Error('Unsupported fixture field');
 }
-export function hostFor(path) {
+export function hostFor(path,{cards=false}={}) {
   const base=dirname(path), fixture=join(base,'fixture.json');
   const data=existsSync(fixture)?{['data.'+basename(base)]:JSON.parse(readFileSync(fixture,'utf8'))}:{};
   const queryPath=join(base,'query.fixture.json');
@@ -34,7 +34,13 @@ export function hostFor(path) {
   const widgets=readFileSync('widgets.lua','utf8');
   const host=readFileSync('host.lua','utf8');
   const inbox=basename(base)==='inbox' ? readFileSync('inbox.lua','utf8') : 'return nil';
-  return `local simulatedData=${literal(data)}\nlocal assetBytes=${literal(assetsFor(base))}\n`+
+  const doc=cards ? literal(JSON.parse(execFileSync(process.env.PYTHON || 'python3',['-B','-c',`
+import json,sys
+sys.path.insert(0,'../../daemon')
+from card_catalog import project
+print(json.dumps(project(json.load(open('../examples/a2ui/demo.json')))))`]))) : 'nil';
+  const panel=basename(base)==='cards' ? `(function(doc)\n${readFileSync('cards.lua','utf8')}\nend)(${doc})` : 'nil';
+  return `local cards=${panel}\nlocal simulatedData=${literal(data)}\nlocal assetBytes=${literal(assetsFor(base))}\n`+
     `local queryFixtures=${literal(queryFixtures)}\nlocal prepareQuery=(function()\n${readFileSync('query.lua','utf8')}\nend)()\n`+
     `local function loadControls()\n${readFileSync('../runtime/controls.lua','utf8')}\nend\n`+
     `local adapter=(function()\n${widgets}\nend)()\nlocal inbox=(function()\n${inbox}\nend)()\n${host}`;

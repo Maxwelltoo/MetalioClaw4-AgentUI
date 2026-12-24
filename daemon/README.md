@@ -84,6 +84,18 @@ Unix socket 位于 `$XDG_RUNTIME_DIR/metalio/control.sock`，未设置环境变�
 
 仅操作码 1 触发采集。成功缓存 10 秒，故障退避 2 秒，并发采集返回 busy，首次请求最长等待采集约 9 秒。客户端建议读取超时至少 12 秒。最多 8 个 TCP 和 4 个本地并发请求，超限断开。设备无法指定命令、文件或采集参数。
 
+## 卡片 CLI 与事件
+
+```sh
+metalio cards validate terminal/examples/a2ui/demo.json
+metalio cards publish audio-demo terminal/examples/a2ui/demo.json --ttl 3600
+metalio cards list
+metalio cards events --card audio-demo
+metalio cards remove audio-demo
+```
+
+发布输入会先投影和校验 A2UI 子集，SQLite 卡库位于 `~/.local/share/metalio/cards.sqlite3`，目录权限 0700、数据库权限 0600。`--ttl 0` 表示永久卡片，其他值为秒数。`action.cards` 只接受当前 revision、全局行号和值，prepare 结果必须由板端确认后才写入本地事件；事件不执行外部命令或智能家居动作。旧 `cards.json` 保留给 cards 应用的 `data.cards` 回退路径，新卡库与旧快照分开存放。
+
 ## 本地测试
 
 在此目录运行 `/usr/bin/python3 -B -m unittest -v` 和 `systemd-analyze --user verify ./metalio.service`。测试使用回环 TCP、测试用临时目录、私有 Unix socket、临时随机测试密钥和合成样本，不访问真实设备或采集真实主机数据。
