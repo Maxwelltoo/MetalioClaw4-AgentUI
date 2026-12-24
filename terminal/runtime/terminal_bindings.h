@@ -32,6 +32,7 @@ typedef struct {
     bool (*keyboard_visible)(void);
     const lv_font_t *icon_font;
     const lv_font_t *(*font)(int index);
+    bool (*foreground)(void); // False while locked or off screen
 } terminal_host_t;
 
 /* Single instance. Call all functions on the host LVGL thread, outside Lua
@@ -47,6 +48,8 @@ bool terminal_bindings_start(lv_obj_t *parent, const char *script, size_t len,
                              const terminal_host_t *host,
                              char *error, size_t error_size);
 void terminal_bindings_stop(void);
+/* Developer tap, outside physical input dispatch. */
+bool terminal_bindings_tap_slider(lv_obj_t *slider, int x, int y);
 bool terminal_bindings_alive(void);
 const char *terminal_bindings_error(void);
 

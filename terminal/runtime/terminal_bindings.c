@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "widgets.h"
+#include "controls_data.h"
 #include "data_object.h"
 #include "terminal_bindings.h"
 #include "lua.h"
@@ -12,11 +13,17 @@
 
 enum { MAX_EVENTS = 8, VM_LIMIT = 128 * 1024 };
 typedef struct {
+    int ref;
+    widget_arg_t arg;
+    int value;
+} queued_event_t;
+typedef struct {
     terminal_host_t host;
     lua_State *L;
     lv_timer_t *timer;
     unsigned head, queued, sequence;
-    int events[MAX_EVENTS], request;
+    queued_event_t events[MAX_EVENTS];
+    int request;
     uint32_t requested_at, last_tick, interval;
     int periodic;
     const terminal_capability_t *provider;
@@ -52,13 +59,20 @@ static void limit(lua_State *L, lua_Debug *debug)
     luaL_error(L, "Lua instruction budget exceeded");
 }
 
-static void enqueue(int ref)
+static void enqueue(int ref, widget_arg_t arg, int value)
 {
-    if (app.closing || app.exit_requested || app.queued == MAX_EVENTS) return;
-    // A negative reference marks a viewport notification. Collapse superseded frames only.
-    if (ref<0) for (unsigned i=0;i<app.queued;i++)
-        if (app.events[(app.head+i)%MAX_EVENTS]==ref) return;
-    app.events[(app.head + app.queued) % MAX_EVENTS] = ref;
+    if (app.closing || app.exit_requested) return;
+    // Coalesce previews within one gesture, never across a pending commit.
+    if (ref<0) {
+        for (unsigned i=app.queued;i>0;--i) {
+            queued_event_t *e=&app.events[(app.head+i-1)%MAX_EVENTS];
+            if (e->ref==ref) { e->value=value; return; }
+            if (e->ref>0 && arg!=UI_SIGNAL) break;
+        }
+        if (app.queued>=MAX_EVENTS-1) return; // Leave room for release.
+    }
+    if (app.queued==MAX_EVENTS) return;
+    app.events[(app.head+app.queued)%MAX_EVENTS]=(queued_event_t){ref,arg,value};
     ++app.queued;
 }
 static void on_delete(void) { app.exit_requested = true; }
@@ -358,7 +372,13 @@ static int temperatures(lua_State *L)
     }
     lua_pushnil(L);return 1;
 }
+static int foreground(lua_State *L)
+{
+    lua_pushboolean(L,!app.host.foreground || app.host.foreground());
+    return 1;
+}
 static const luaL_Reg terminal_api[] = {
+    {"foreground",foreground},
     {"percent",percent}, {"temperatures",temperatures},
     {"theme",theme}, {"ring",set_ring}, {"keyboard_visible",keyboard_visible}, {"contains",contains},
     {"fits", fits},
@@ -369,6 +389,18 @@ static const luaL_Reg terminal_api[] = {
 static int module(lua_State *L)
 {
     const char *name = luaL_checkstring(L, 1);
+    if (!strcmp(name,"controls")) {
+        lua_getfield(L,LUA_REGISTRYINDEX,name);
+        if (lua_isnil(L,-1)) {
+            lua_pop(L,1);
+            if (luaL_loadbufferx(L,(const char *)controls_source,sizeof(controls_source),"=controls","t")!=LUA_OK)
+                return lua_error(L);
+            lua_call(L,0,1);
+            lua_pushvalue(L,-1);
+            lua_setfield(L,LUA_REGISTRYINDEX,name);
+        }
+        return 1;
+    }
     if (strcmp(name, "lvgl") && strcmp(name, "terminal")) return luaL_error(L, "unknown module");
     lua_getfield(L, LUA_REGISTRYINDEX, name);
     return 1;
@@ -407,10 +439,13 @@ static void release_job(void)
 static int dispatch(lua_State *L)
 {
     if (app.queued) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, abs(app.events[app.head]));
+        queued_event_t event=app.events[app.head];
+        lua_rawgeti(L, LUA_REGISTRYINDEX, abs(event.ref));
         app.head = (app.head + 1) % MAX_EVENTS;
         --app.queued;
-        lua_call(L, 0, 0);
+        if (event.arg==UI_NUMBER) lua_pushinteger(L,event.value);
+        if (event.arg==UI_BOOLEAN) lua_pushboolean(L,event.value);
+        lua_call(L, event.arg==UI_SIGNAL ? 0 : 1, 0);
     }
     if (!app.exit_requested && periodic_due()) {
         app.last_tick = lv_tick_get();

@@ -74,7 +74,29 @@ def panel(binary):
     print('Smart home native panel passed:',len(views),'requests')
 
 
+def controls(binary, watch):
+    folder = HERE.parents[1]/'examples/controls-demo'
+    fixture = json.loads((folder/'query.fixture.json').read_bytes())
+    script = HERE/'watch.lua' if watch else folder/'main.lua'
+    expected = ['hidden','one','one',None,None,'two','late'] if watch else ['one']
+    with subprocess.Popen([binary,script,'watch' if watch else 'controls'],
+                          stdout=subprocess.PIPE,stdin=subprocess.PIPE) as child:
+        for revision in expected:
+            n = child.stdout.read(1)
+            assert n, revision
+            slug,body = child.stdout.read(n[0]).split(b'\0')
+            assert slug==b'controls-demo' and json.loads(body)['view']=='presets'
+            data = dict(revision=revision,total=2,items=fixture['presets'])
+            child.stdin.write((b'\x00'+json.dumps(data).encode() if revision else b'\x01')+b'\n')
+            child.stdin.flush()
+        child.stdin.close()
+        assert child.wait(timeout=2)==0 and not child.stdout.read()
+    print('Foreground watch' if watch else 'Controls demo', 'passed')
+
+
 if __name__ == '__main__':
+    controls(sys.argv[1], False)
+    controls(sys.argv[1], True)
     run(sys.argv[1])
     run(sys.argv[1], example=True)
     panel(sys.argv[1])

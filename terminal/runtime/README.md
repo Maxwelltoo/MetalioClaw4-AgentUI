@@ -10,6 +10,31 @@ Use `widget:show(boolean)` on non-screen objects. Labels support `align` and `el
 
 `terminal.percent(text)` returns the integer part of a final percentage token in the range 0 through 100. `terminal.temperatures(text)` splits a collector range such as `-18 ~ 1 C` into two integers. Both return nil for invalid input.
 
+## M8.8 interactive controls
+
+The [controls demo](../examples/controls-demo/README.md) is a runnable example. Check `lv.slider`, `lv.switch` and `t.foreground` before `require('controls')` on installations that might have older firmware. The host embeds and caches the module on first use within the same Lua heap. There is no file loader. The simulator consumes the same source.
+
+```lua
+local lv,t=require('lvgl'),require('terminal')
+lv.init()
+local s=lv.create_screen()
+local ui=require('controls')
+local level=lv.slider(s,{x=70,y=150,w=580,h=22,value=30})
+local enabled=lv.switch(s,{x=550,y=210,w=106,h=54,value=true})
+local value=lv.label(s,{x=48,y=210,w=320,h=52,text='30%'})
+level:on('preview',function(v) value:set_text(v..'%') end)
+level:on('commit',function(v) value:set_text('Selected '..v..'%') end)
+enabled:on('commit',function(on) level:show(on) end)
+s:load()
+```
+
+Use a screen parent and positive fixed dimensions. A slider uses integers 0..100 and a switch uses booleans. Read `:get_value()` and synchronize with `:set_value(v)`. Silent synchronization returns false while a slider is being dragged. `bg_color` paints the track and `text_color` the active color. Leave 20 px around sliders and 8 px around switches for touch. Horizontal drags on these controls stay out of screen navigation. Use one listener per event. Preview notifications can coalesce. Releasing at the original value has no commit. A track tap can produce preview then commit. Lost presses cancel. Use preview for local feedback only. Release and switch changes are user intent, with no automatic network call.
+
+- `ui.selector(s,{x=34,y=300,w=652,h=72,items={'A','B','C'},value=1,change=fn})` uses one button per option, 2..5 labels. `fn(index)` runs once per changed selection. Indices start at 1. `:set_value(index)`, `:get_value()` and `:show(bool)` are silent.
+- `ui.list(s,{x=34,y=390,w=652,h=78,rows=2,select=fn})` allocates three widgets per row, up to 12 rows. `h` is row height, gaps are 8 px. `:set_items({{text='Title',value='42%',id='a'}})` replaces the page in place and hides unused rows. `fn(item,index)` receives the current row and page-local index. Use `:show(bool)` for page switches. Keep IDs in the data. Use ordinary labels for externally supplied text.
+- Create `local dialog=ui.confirm(s)` last. Its six reusable widgets cover app content below the system bar. `dialog:open(title,body,fn)` returns false and `busy` if already open or the keyboard is visible. `fn(accepted)` runs once after dismissal. `:cancel()` dismisses with false. Keep text short enough to read in full. Guard any app-level gestures and asynchronous navigation with `dialog:active()`. For protected actions retain the [prepare and confirm protocol](../../docs/action-channel-design.md), expiry checks and state readback.
+- `local w,err=ui.watch('controls-demo',{view='presets',limit=2},15,fn)` observes a first page by polling every 15..3600 seconds. `fn(page,err)` sees new snapshot revisions, changed errors and recovery. Revisions may change when the cache expires even for identical rows. The app's single `t.every` slot drives the observer for the session. `w:stop()` ignores late replies and allows a replacement watch. Busy requests take priority over a new poll. `t.foreground()` suppresses polls and delivery in standby. On return polling resumes. The observer never sends Inbox receipts or notifications and does not run after exit. Server push and background subscriptions are outside this API.
+
 ## Read-only data
 
 Use `terminal.request('data.demo', callback)` for a snapshot and `terminal.query('demo', {view='devices', limit=8}, callback)` for a page. Check for `terminal.query` on older firmware. The two calls share a single pending slot. See the [query contract](../../docs/data-query.md) for filters, continuation and error handling. Enable `-DTEST_QUERY_BRIDGE=ON` on Linux to exercise the real daemon with an in-memory LVGL display and synthetic collector.

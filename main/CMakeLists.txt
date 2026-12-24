@@ -273,6 +273,8 @@ idf_component_register(SRCS ${SOURCES}
                     WHOLE_ARCHIVE
                     )
 
+set(controls_target ${COMPONENT_LIB})
+include("${PROJECT_DIR}/terminal/runtime/controls.cmake")
 option(METALIO_OFFLINE_SMOKE "Offline bench mode: skip SD and provisioning, run UI smoke test" ${smoke_default})
 if(METALIO_COMPACT AND METALIO_DEV_SERVER)
     idf_build_get_property(subset_python PYTHON)

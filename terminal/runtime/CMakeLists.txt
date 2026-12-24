@@ -19,6 +19,8 @@ set(CJSON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../managed_components/espressif__c
 add_library(terminal_runtime STATIC terminal_bindings.c widgets.c "${CJSON_DIR}/cJSON.c")
 target_include_directories(terminal_runtime PUBLIC "${CJSON_DIR}")
 target_include_directories(terminal_runtime PUBLIC .)
+set(controls_target terminal_runtime)
+include(controls.cmake)
 target_link_libraries(terminal_runtime PUBLIC native_lvgl PRIVATE native_lua m)
 enable_testing()
 add_executable(session_test tests/session.c)

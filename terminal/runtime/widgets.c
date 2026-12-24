@@ -5,6 +5,7 @@
  * the LVGL thread. Events are queued by the session.
  */
 #include "widgets.h"
+#include "terminal_bindings.h"
 #include "lauxlib.h"
 #include <string.h>
 #include <stdlib.h>
@@ -20,11 +21,13 @@ extern const lv_font_t *terminal_font(int index);
 
 #define OBJ_META "terminal.widget"
 enum { MAX_WIDGETS = 76 };
-typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER, IMAGE, BAR, ARC } kind_t;
+typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER, IMAGE, BAR, ARC, SLIDER, SWITCH } kind_t;
 typedef struct {
     lv_obj_t *obj, *text;
     kind_t kind;
-    int click;
+    int click, preview;
+    uint8_t initial;
+    bool tracking;
     bool icon;
     const char *icon_name;  /* Static token, never a borrowed Lua string. */
     const lv_font_t *plain_font;
@@ -39,7 +42,7 @@ static struct {
     bool initialized, loaded, expired;
     int left, right;
     void (*keyboard)(lv_obj_t *, bool);
-    void (*enqueue)(int);
+    widget_enqueue_t enqueue;
     void (*on_delete)(void);
 } ui;
 
@@ -68,7 +71,7 @@ static void deleted(lv_event_t *event)
 static void clicked(lv_event_t *event)
 {
     widget_t *w = lv_event_get_user_data(event);
-    if (!ui.expired && ui.loaded && w->click != LUA_NOREF) ui.enqueue(w->click);
+    if (!ui.expired && ui.loaded && w->click != LUA_NOREF) ui.enqueue(w->click, UI_SIGNAL, 0);
 }
 
 static void swipe(lv_event_t *e)
@@ -79,13 +82,13 @@ static void swipe(lv_event_t *e)
     int ref = dir == LV_DIR_LEFT ? ui.left : dir == LV_DIR_RIGHT ? ui.right : 0;
     if (ref) {
         lv_indev_wait_release(dev);
-        ui.enqueue(ref);
+        ui.enqueue(ref, UI_SIGNAL, 0);
     }
 }
 static void scrolled(lv_event_t *e)
 {
     widget_t *w = lv_event_get_user_data(e);
-    if (!ui.expired && ui.loaded) ui.enqueue(-w->click);
+    if (!ui.expired && ui.loaded) ui.enqueue(-w->click, UI_SIGNAL, 0);
 }
 static widget_t *check(lua_State *L)
 {
@@ -252,14 +255,82 @@ static int progress(lua_State *L, int index)
     if (value < 0 || value > 100) return luaL_error(L,"expected progress 0..100");
     return (int)value;
 }
+static int control_value(lua_State *L, kind_t kind, int pos)
+{
+    if (kind == SWITCH) {
+        luaL_checktype(L, pos, LUA_TBOOLEAN);
+        return lua_toboolean(L, pos);
+    }
+    if (!lua_isinteger(L, pos)) return luaL_error(L, "expected integer progress");
+    return progress(L, pos);
+}
+
 static int set_value(lua_State *L)
 {
     widget_t *w = check(L);
+    if (w->kind==SLIDER || w->kind==SWITCH) {
+        int value=control_value(L,w->kind,2);
+        if (w->tracking) { lua_pushboolean(L,0); return 1; }
+        if (w->kind==SLIDER) lv_slider_set_value(w->obj,value,LV_ANIM_OFF);
+        else if (value) lv_obj_add_state(w->obj,LV_STATE_CHECKED);
+        else lv_obj_remove_state(w->obj,LV_STATE_CHECKED);
+        return ok(L);
+    }
     if (w->kind == ARC) { lv_arc_set_value(w->obj,progress(L,2)); return ok(L); }
     if (w->kind != BAR) return luaL_error(L,"expected bar");
     lv_bar_set_value(w->obj, progress(L,2), LV_ANIM_OFF);
     return ok(L);
 }
+static void control_event(lv_event_t *event)
+{
+    widget_t *w=lv_event_get_user_data(event);
+    if (ui.expired || !ui.loaded || !w->obj) return;
+    lv_event_code_t code=lv_event_get_code(event);
+    if (w->kind==SWITCH) {
+        if (code==LV_EVENT_VALUE_CHANGED && w->click!=LUA_NOREF)
+            ui.enqueue(w->click,UI_BOOLEAN,lv_obj_has_state(w->obj,LV_STATE_CHECKED));
+        return;
+    }
+    if (code==LV_EVENT_PRESSED) {
+        w->tracking=true;
+        w->initial=(uint8_t)lv_slider_get_value(w->obj);
+    } else if (w->tracking && code==LV_EVENT_VALUE_CHANGED && w->preview!=LUA_NOREF) {
+        ui.enqueue(-w->preview,UI_NUMBER,lv_slider_get_value(w->obj));
+    } else if (w->tracking && (code==LV_EVENT_RELEASED || code==LV_EVENT_PRESS_LOST)) {
+        w->tracking=false;
+        int value=lv_slider_get_value(w->obj);
+        if (code==LV_EVENT_PRESS_LOST || lv_obj_has_flag(w->obj,LV_OBJ_FLAG_HIDDEN)) {
+            lv_slider_set_value(w->obj,w->initial,LV_ANIM_OFF);
+            if (w->preview!=LUA_NOREF) ui.enqueue(-w->preview,UI_NUMBER,w->initial);
+        } else if (w->click!=LUA_NOREF && value!=w->initial) {
+            ui.enqueue(w->click,UI_NUMBER,value);
+        }
+    }
+}
+
+bool terminal_bindings_tap_slider(lv_obj_t *slider, int x, int y)
+{
+    if (!ui.loaded || ui.expired || !slider) return false;
+    for (unsigned i=1;i<ui.count;i++) {
+        widget_t *w=&ui.widgets[i];
+        if (w->obj!=slider || w->kind!=SLIDER || w->tracking) continue;
+        lv_area_t area;
+        lv_obj_get_coords(slider,&area);
+        if (x<area.x1 || x>area.x2 || y<area.y1 || y>area.y2) return false;
+        int width=lv_area_get_width(&area), height=lv_area_get_height(&area);
+        int span=width>=height ? width : height;
+        int pos=width>=height ? x-area.x1 : area.y2-y;
+        int value=(pos*100+span/2)/span;
+        if (value!=lv_slider_get_value(slider)) {
+            lv_slider_set_value(slider,value,LV_ANIM_OFF);
+            if (w->preview!=LUA_NOREF) ui.enqueue(-w->preview,UI_NUMBER,value);
+            if (w->click!=LUA_NOREF) ui.enqueue(w->click,UI_NUMBER,value);
+        }
+        return true;
+    }
+    return false;
+}
+
 static int make_widget(lua_State *L, kind_t kind)
 {
     widget_t *parent = check(L);
@@ -282,6 +353,13 @@ static int make_widget(lua_State *L, kind_t kind)
         lua_pop(L, 1);
     }
     int value = 0;
+    if (kind == SLIDER || kind == SWITCH) {
+        if (xywh[2]==LV_SIZE_CONTENT || xywh[3]==LV_SIZE_CONTENT)
+            return luaL_error(L,"control requires width and height");
+        lua_getfield(L,2,"value");
+        if (!lua_isnil(L,-1)) value=control_value(L,kind,-1);
+        lua_pop(L,1);
+    }
     if (kind == BAR || kind == ARC) {
         if (xywh[2] == LV_SIZE_CONTENT || xywh[3] == LV_SIZE_CONTENT)
             return luaL_error(L,"bar requires width and height");
@@ -297,10 +375,12 @@ static int make_widget(lua_State *L, kind_t kind)
     *(widget_t **)lua_newuserdatauv(L, sizeof(widget_t *), 0) = w;
     luaL_setmetatable(L, OBJ_META);
     w->kind = kind;
-    w->click = LUA_NOREF;
+    w->click = w->preview = LUA_NOREF;
     lv_obj_t *obj = kind == CONTAINER ? lv_obj_create(parent->obj) :
                     kind == IMAGE ? lv_image_create(parent->obj) :
                     kind == BAR ? lv_bar_create(parent->obj) :
+                    kind == SLIDER ? lv_slider_create(parent->obj) :
+                    kind == SWITCH ? lv_switch_create(parent->obj) :
                     kind == ARC ? lv_arc_create(parent->obj) :
                     kind == TEXTAREA ? lv_textarea_create(parent->obj) :
                     kind == BUTTON ? lv_button_create(parent->obj) : lv_label_create(parent->obj);
@@ -329,6 +409,17 @@ static int make_widget(lua_State *L, kind_t kind)
         w->icon = kind == BUTTON;
     }
     if (kind == CONTAINER) return 1;
+    if (kind==SLIDER || kind==SWITCH) {
+        lv_obj_remove_flag(obj,LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_set_ext_click_area(obj,kind==SLIDER ? 20 : 8);
+        if (kind==SLIDER) {
+            lv_slider_set_range(obj,0,100);
+            lv_slider_set_value(obj,value,LV_ANIM_OFF);
+        } else if (value) lv_obj_add_state(obj,LV_STATE_CHECKED);
+        if (!lv_obj_add_event_cb(obj,control_event,LV_EVENT_ALL,w))
+            return luaL_error(L,"control listener allocation failed");
+        return 1;
+    }
     if (kind == ARC) {
         lv_obj_remove_style(obj,NULL,LV_PART_KNOB);
         lv_arc_set_rotation(obj,135);
@@ -369,12 +460,26 @@ static int make_widget(lua_State *L, kind_t kind)
     }
     return 1;
 }
+static int slider_new(lua_State *L) { return make_widget(L, SLIDER); }
+static int switch_new(lua_State *L) { return make_widget(L, SWITCH); }
+static int get_value(lua_State *L)
+{
+    widget_t *w=check(L);
+    if (w->kind==SLIDER) lua_pushinteger(L,lv_slider_get_value(w->obj));
+    else if (w->kind==SWITCH) lua_pushboolean(L,lv_obj_has_state(w->obj,LV_STATE_CHECKED));
+    else return luaL_error(L,"expected slider or switch");
+    return 1;
+}
 static int arc_new(lua_State *L) { return make_widget(L, ARC); }
 static int show(lua_State *L)
 {
     widget_t *w=check(L);
     if (w->kind==SCREEN) return luaL_error(L,"use screen:load");
     luaL_checktype(L,2,LUA_TBOOLEAN);
+    if (!lua_toboolean(L,2) && w->tracking) {
+        w->tracking=false;
+        lv_slider_set_value(w->obj,w->initial,LV_ANIM_OFF);
+    }
     if (lua_toboolean(L,2)) lv_obj_remove_flag(w->obj,LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(w->obj,LV_OBJ_FLAG_HIDDEN);
     return ok(L);
@@ -503,6 +608,15 @@ static int on(lua_State *L)
         *ref=luaL_ref(L,LUA_REGISTRYINDEX);
         lua_pushinteger(L,*ref); return 1;
     }
+    if (w->kind==SWITCH || w->kind==SLIDER) {
+        int *ref = !strcmp(event,"commit") ? &w->click :
+            (w->kind==SLIDER && !strcmp(event,"preview")) ? &w->preview : NULL;
+        if (!ref || *ref!=LUA_NOREF) return luaL_error(L,"invalid or duplicate control event");
+        luaL_checktype(L,3,LUA_TFUNCTION);
+        lua_pushvalue(L,3);
+        *ref=luaL_ref(L,LUA_REGISTRYINDEX);
+        lua_pushinteger(L,*ref); return 1;
+    }
     bool scroll=w->kind==CONTAINER && !strcmp(event,"scroll");
     if ((!scroll && (strcmp(event,"clicked") || w->kind!=BUTTON)) || w->click!=LUA_NOREF)
         return luaL_error(L,"invalid or duplicate event");
@@ -530,7 +644,11 @@ static int set_style(lua_State *L)
                 lua_pop(L,1); continue;
             }
             if (i == 0) lv_obj_set_style_bg_color(w->obj, lv_color_hex(v), 0);
-            if (i == 1 && w->kind == BAR) lv_obj_set_style_bg_color(w->obj,lv_color_hex(v),LV_PART_INDICATOR);
+            if (i==1 && w->kind==SWITCH) lv_obj_set_style_bg_color(w->obj,lv_color_hex(v),LV_PART_INDICATOR|LV_STATE_CHECKED);
+            else if (i==1 && (w->kind==SLIDER || w->kind==BAR)) {
+                lv_obj_set_style_bg_color(w->obj,lv_color_hex(v),LV_PART_INDICATOR);
+                if (w->kind==SLIDER) lv_obj_set_style_bg_color(w->obj,lv_color_hex(v),LV_PART_KNOB);
+            }
             else if (i == 1) lv_obj_set_style_text_color(w->text ? w->text : w->obj, lv_color_hex(v), 0);
             if (i == 2) lv_obj_set_style_bg_opa(w->obj, v, 0);
             if (i == 3) lv_obj_set_style_radius(w->obj, v, 0);
@@ -577,7 +695,7 @@ static int set_style(lua_State *L)
     return ok(L);
 }
 static const luaL_Reg methods[] = {
-    {"show",show}, {"scale",scale_image}, {"set_value", set_value}, {"set_src", set_src},
+    {"get_value",get_value}, {"show",show}, {"scale",scale_image}, {"set_value", set_value}, {"set_src", set_src},
     {"set_style", set_style}, {"get_text", get_text}, {"focus", focus},
     {"set_pos", set_pos}, {"set_size", set_size}, {"set_text", set_text},
     {"text_width", text_width}, {"height", height}, {"content_height", content_height}, {"scrolling", scrolling},
@@ -586,7 +704,7 @@ static const luaL_Reg methods[] = {
     {"load", load_screen}, {"on", on}, {NULL, NULL}
 };
 static const luaL_Reg ui_api[] = {
-    {"arc",arc_new}, {"image", image_new}, {"bar", bar_new},
+    {"slider",slider_new}, {"switch",switch_new}, {"arc",arc_new}, {"image", image_new}, {"bar", bar_new},
     {"init", init}, {"create_screen", create_screen}, {"label", label_new},
     {"button", button_new}, {"textarea", textarea_new}, {"container", container_new}, {NULL, NULL}
 };
@@ -603,7 +721,7 @@ void widgets_detach(void)
     if (ui.widgets[0].obj) lv_obj_delete(ui.widgets[0].obj);
     memset(&ui, 0, sizeof(ui));
 }
-bool widgets_attach(lv_obj_t *parent, void (*enqueue)(int), void (*on_delete)(void))
+bool widgets_attach(lv_obj_t *parent, widget_enqueue_t enqueue, void (*on_delete)(void))
 {
     ui.enqueue = enqueue;
     ui.on_delete = on_delete;

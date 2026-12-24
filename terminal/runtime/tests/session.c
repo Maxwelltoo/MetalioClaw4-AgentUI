@@ -266,6 +266,43 @@ static void drag(int x, int y, int dx, int dy) {
     for (int i=0;i<5;i++) {lv_tick_inc(20);lv_timer_handler();}
     CHECK(terminal_bindings_alive() && !*terminal_bindings_error());
 }
+static void test_controls(lv_obj_t *parent, const terminal_host_t *host) {
+    const char script[] =
+        "local l=require('lvgl');l.init();local s=l.create_screen();"
+        "local a=l.slider(s,{x=10,y=30,w=200,h=20,value=0});"
+        "local b=l.switch(s,{x=10,y=95,w=90,h=45,value=true});"
+        "local label=l.label(s,{y=170,text=''});local n=0;local p=-1;local toggle=0;"
+        "s:on('right',function() error('slider triggered gesture') end);"
+        "s:on('left',function() error('slider triggered gesture') end);"
+        "a:on('preview',function(v) assert(math.type(v)=='integer');p=v end);"
+        "a:on('commit',function(v) assert(v==p);n=n+1;label:set_text(n..'='..v) end);"
+        "b:on('commit',function(v) toggle=toggle+1;assert(v==(toggle==1));label:set_text(tostring(v)) end);"
+        "s:load();a:set_value(10);b:set_value(false);assert(a:get_value()==10 and not b:get_value())";
+    CHECK(terminal_bindings_start(parent,script,strlen(script),host,NULL,0));
+    lv_obj_update_layout(parent);
+    lv_obj_t *out=lv_obj_get_child(lv_obj_get_child(parent,0),2);
+    lv_indev_t *dev=lv_indev_create();
+    lv_indev_set_type(dev,LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(dev,read_pointer);
+    drag(30,40,25,0);
+    CHECK(!strcmp(lv_label_get_text(out),"1=85"));
+    drag(110,40,0,0);
+    CHECK(!strcmp(lv_label_get_text(out),"2=50"));
+    for (int i=0;i<=8;++i) {
+        pointer.point=(lv_point_t){110+20*(i<=4?i:8-i),40};
+        pointer.state=i<8 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        lv_tick_inc(35);lv_timer_handler();
+    }
+    for (int i=0;i<5;i++) {lv_tick_inc(20);lv_timer_handler();}
+    CHECK(!strcmp(lv_label_get_text(out),"2=50"));
+    drag(42,120,0,0);
+    CHECK(!strcmp(lv_label_get_text(out),"true"));
+    drag(42,120,0,0);
+    CHECK(!strcmp(lv_label_get_text(out),"false"));
+    lv_indev_delete(dev);
+    terminal_bindings_stop();
+    CHECK(!blocks && !lv_obj_get_child_count(parent));
+}
 static void test_pointer(lv_obj_t *parent, const terminal_host_t *host) {
     const char script[] =
         "local l=require('lvgl');l.init();local s=l.create_screen();"
@@ -379,6 +416,7 @@ int main(int argc, char **argv) {
     CHECK(terminal_bindings_start(parent,polish,strlen(polish),&host,NULL,0));
     lv_tick_inc(30);lv_timer_handler();CHECK(!blocks && !*terminal_bindings_error());
     test_pointer(parent, &host);
+    test_controls(parent, &host);
     test_scroll(parent, &host);
     test_remote(parent, &host);
     host.keyboard=keyboard;host.keyboard_visible=keyboard_visible;host.ring=ring;

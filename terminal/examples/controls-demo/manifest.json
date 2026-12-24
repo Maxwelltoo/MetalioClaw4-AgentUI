@@ -1,0 +1,22 @@
+{
+  "id": "io.metalio.controls-demo",
+  "name": "控件演示",
+  "entry": "main.lua",
+  "version": "0.1.0",
+  "capabilities": [
+    "data.controls-demo"
+  ],
+  "storage": {
+    "package": "internal",
+    "data": "none"
+  },
+  "collector": {
+    "ttl_s": 15,
+    "config": [
+      "PROFILE"
+    ],
+    "query": {
+      "presets": []
+    }
+  }
+}

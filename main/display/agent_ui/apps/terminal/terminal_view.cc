@@ -100,6 +100,10 @@ bool Start(const Script& script, bool inbox=false) {
     };
     terminal::RegisterSnapshots(host);
     host.inbox=inbox;
+    host.foreground=[] {
+        return owner && !StandbyView::IsActive() && Navigation::Get().current()==ScreenId::Terminal &&
+               lv_screen_active()==owner;
+    };
     const auto& c=Theme::Get().colors();
     static uint32_t palette[10];
     const uint32_t colors[]={c.background,c.surface,c.raised,c.text,c.muted,c.accent,c.accent_ink,c.warning,c.danger,
@@ -316,7 +320,8 @@ static lv_obj_t* ButtonAt(lv_obj_t* parent, const lv_point_t& pt) {
         lv_area_t bounds;
         lv_obj_get_coords(obj,&bounds);
         if (pt.x<bounds.x1 || pt.x>bounds.x2 || pt.y<bounds.y1 || pt.y>bounds.y2) continue;
-        if (lv_obj_check_type(obj,&lv_button_class) || lv_obj_check_type(obj,&lv_textarea_class)) {
+        if (lv_obj_check_type(obj,&lv_slider_class) || lv_obj_check_type(obj,&lv_switch_class) ||
+            lv_obj_check_type(obj,&lv_button_class) || lv_obj_check_type(obj,&lv_textarea_class)) {
             if (lv_obj_hit_test(obj,&pt)) return obj;
         } else if (auto* hit=ButtonAt(obj,pt)) return hit;
     }
@@ -333,7 +338,14 @@ bool Click(int x, int y) {
     auto* page = lv_obj_get_child(owner, 0);
     if (!page) return false;
     auto* button=ButtonAt(page,pt);
-    return button && lv_obj_send_event(button,LV_EVENT_CLICKED,nullptr)==LV_RESULT_OK;
+    if (!button) return false;
+    if (lv_obj_check_type(button,&lv_switch_class)) {
+        lv_obj_set_state(button,LV_STATE_CHECKED,!lv_obj_has_state(button,LV_STATE_CHECKED));
+        return lv_obj_send_event(button,LV_EVENT_VALUE_CHANGED,nullptr)==LV_RESULT_OK;
+    }
+    // Synthetic slider taps must not send RELEASED without a real lv_indev.
+    if (lv_obj_check_type(button,&lv_slider_class)) return terminal_bindings_tap_slider(button,x,y);
+    return lv_obj_send_event(button,LV_EVENT_CLICKED,nullptr)==LV_RESULT_OK;
 }
 
 void Release() {
