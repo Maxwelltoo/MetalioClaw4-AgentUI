@@ -8,11 +8,13 @@ ROOT = Path(__file__).resolve().parents[1]
 APPS = ROOT/'terminal/apps'
 REMOTE = '''
 from pathlib import Path
-import os, sys, subprocess, tempfile, shutil, time
+import os, sys, subprocess, tempfile, shutil, time, fcntl
 os.umask(0o077)
 root = Path.home()/'.local/lib/metalio'
 if not (root/'metalio.py').is_file() or root.is_symlink():
     raise SystemExit('Install service first')
+lock = os.open(Path.home()/'.config/metalio', os.O_DIRECTORY | os.O_NOFOLLOW)
+fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 stage = Path(tempfile.mkdtemp(prefix='metalio-stage-',dir=root.parent))
 backup = root.with_name('metalio-backup-'+stage.name[-8:])
 if backup.exists(): raise SystemExit('backup conflict')
@@ -63,7 +65,7 @@ print('active, prior release retained:',backup.name)
 
 
 def bundle(*, include_home=True):
-    files = {name:(ROOT/'daemon'/name).read_bytes() for name in ('metalio.py','actions.py','home_actions.py','sources.py','queries.py','acp_client.py','inbox.py','conversation.py','agent_catalog.py','hardware_mcp.py','voice_wire.py','speech.py')}
+    files = {name:(ROOT/'daemon'/name).read_bytes() for name in ('metalio.py','app_deploy.py','collector_releases.py','actions.py','home_actions.py','sources.py','queries.py','acp_client.py','inbox.py','conversation.py','agent_catalog.py','hardware_mcp.py','voice_wire.py','speech.py')}
     files['collect.py'] = (APPS/'nas-monitor/collect.py').read_bytes()
     apps = ('today','health','magpie','cards','nas-monitor')
     if include_home:

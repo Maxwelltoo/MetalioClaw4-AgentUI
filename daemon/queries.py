@@ -25,7 +25,7 @@ def _text(value):
     return isinstance(value, str) and value.isprintable() and 1 <= len(value.encode('utf-8')) <= 32
 
 
-def _run(script, env=None):
+def _run(script, env=None, *, max_bytes=MAX_BYTES):
     # No client input reaches the command, the script path, stdin or the environment.
     deadline = time.monotonic() + TIMEOUT
     with subprocess.Popen(['/usr/bin/python3', '-I', '-B', str(script)], start_new_session=True, env=env,
@@ -39,11 +39,11 @@ def _run(script, env=None):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or not selector.select(remaining):
                         raise TimeoutError
-                    chunk = os.read(proc.stdout.fileno(), min(8192, MAX_BYTES + 1 - len(data)))
+                    chunk = os.read(proc.stdout.fileno(), min(8192, max_bytes + 1 - len(data)))
                     if not chunk:
                         break
                     data.extend(chunk)
-                    if len(data) > MAX_BYTES:
+                    if len(data) > max_bytes:
                         raise ValueError('snapshot size')
             if proc.wait(timeout=max(0, deadline-time.monotonic())):
                 raise ValueError('snapshot unavailable')

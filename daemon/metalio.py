@@ -98,6 +98,7 @@ class Service:
         self.lock = threading.Lock()
         self.sampler = sampler
         self.sources = {}
+        self.releases = None
         self.sample_lock = threading.Lock()
         self.sample = None
         self.expiry = 0
@@ -274,8 +275,12 @@ class Service:
         cmd = json.loads(data)
         if not isinstance(cmd, dict):
             return
+        if cmd.get('op')=='collector' and self.releases is not None:
+            reply = self.releases.control(cmd,conn,read_exact)
+        else:
+            reply = self.command(cmd)
         conn.settimeout(2)
-        conn.sendall(json.dumps(self.command(cmd), ensure_ascii=False).encode() + b'\n')
+        conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b'\n')
 
 
 def listen(listener, handler, limit):
@@ -305,6 +310,10 @@ def serve():
     base = Path(__file__).resolve().parent
     sys.path.insert(0, str(base))
     from sources import registry
+    from collector_releases import Releases
+    for name in list(os.environ):
+        if name.startswith('METALIO_APP_'):
+            os.environ.pop(name)
     service.sources = {name.encode(): src for name, src in registry(base/'collectors').items()}
     # Only the registered smart-home reader needs these. Keep unrelated subprocesses clean.
     home = {k: os.environ.pop(k) for k in ('HASS_SERVER','HASS_TOKEN') if k in os.environ}
@@ -317,6 +326,7 @@ def serve():
         reader.env = dict(os.environ, **home)
         if reader.query:
             reader.query.env = reader.env
+    service.releases = Releases(service.sources, base/'collectors', CONFIG, home)
     path = socket_path()
     with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as local:
         tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

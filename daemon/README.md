@@ -13,6 +13,10 @@ python terminal/tools/link_setup.py pair user@host
 
 退出桌面工具后即可正常使用。NAS 地址应固定，若变动需更新服务配置、重启并重新配对。停用时在 NAS 执行 `systemctl --user disable --now metalio.service`，接入 USB 后在桌面执行 `python terminal/tools/link_setup.py forget` 清除板端配置。丢失设备时停用服务并更换密钥后再启用。
 
+## 独立更新采集器
+
+已安装 M8.8 服务后，可用 `python3 -B daemon/app_deploy.py install terminal/examples/query-demo --host user@host` 单独发布只读源。配置键、受信任脚本范围、更新、重载、回退和移除见[单应用发布](../docs/app-deploy.md)。设备端 Lua 包使用原安装工具单独更新。
+
 ## Lua 约定
 
 ```lua
