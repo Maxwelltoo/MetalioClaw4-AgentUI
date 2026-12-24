@@ -1,6 +1,6 @@
 # 智能家居基础版与正式版交接
 
-2026-12-24 · 0.2.0 已在 P4 和 NAS 上完成 [M8.7 只读查询](data-query.md)联调。当前阶段保留基础版，等 M8.8 交互控件可用后再单独规划正式版。旧看板和独立灯光示例均不属于当前版本。
+2026-12-24 · 0.2.0 已在 P4 和 NAS 上完成 [M8.7 只读查询](data-query.md)联调。当前阶段保留基础版，正式版由用户另行规划。旧看板和独立灯光示例均不属于当前版本。
 
 ## 现有能力
 
@@ -26,5 +26,5 @@
 
 - 保留正式应用身份 `io.metalio.smart-home`。参考仓库的 `terminal/examples/smart-home/` 和 `docs/action-channel-design.md`。示例与正式应用同 ID，直接安装会互相覆盖。
 - 当前 Package v2 可声明 `action.smart-home`。动作走 prepare、展示摘要、用户确认、confirm、回读核对。参数为紧凑 JSON，整个动作请求体最多 96 字节，确认码有效期 30 秒。受理后核对实际状态，超时不自动重试。真实控制需单独配置连接与白名单。现成适配器只支持白名单灯具显式开关，短 ID、亮度、色温、场景需 NAS 新增映射、校验和处理逻辑。在现有消息预算和确认方式内，可沿用原固件。
-- 参考 `terminal/examples/query-demo` 编写视图、合成样本和查询脚本。用 `python3 -B terminal/tools/check_query.py terminal/apps/smart-home` 验证分页。单应用独立部署仍在 M8.8 计划内。
+- 参考 `terminal/examples/query-demo` 编写视图、合成样本和查询脚本。用 `python3 -B terminal/tools/check_query.py terminal/apps/smart-home` 验证分页。M8.8 可参考[交互控件样例](../terminal/examples/controls-demo/README.md)与[独立发布](app-deploy.md)。保留现有 HA 配置，只读应用不用声明动作。
 - 验收应覆盖超限拆页、跨页状态变化、离线回读、重复点击、取消、过期和执行结果不确定。真实设备控制与应用模拟测试分开验收。不要把连接地址、凭据或家庭实体清单写入提交。

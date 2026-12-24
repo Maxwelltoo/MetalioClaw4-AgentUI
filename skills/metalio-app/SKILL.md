@@ -52,6 +52,7 @@ refresh()
 t.every(60000,refresh)
 ```
 
+- M8.8 先检查 `lv.slider`、`lv.switch`、`t.foreground`，再加载 `require('controls')`。滑块 `preview` 仅用于本地显示，松手变化才 `commit`。开关使用布尔值，程序回填静默。选择器、固定复用行、确认和前台状态观察参见[控件示例](../../terminal/examples/controls-demo/README.md)与[接口](../../terminal/runtime/README.md)。`ui.watch` 占用会话唯一计时器，按查询版本轮询，不推送提醒。应用可声明 `collector.config` 供受信任的服务端按应用读取，见[独立发布](../../docs/app-deploy.md)。不要把私有值放进 Lua、返回数据或包中。
 - M8.7 支持可选的 [只读分页查询](../../docs/data-query.md)。先检查 `t.query`，按 `terminal/examples/query-demo/` 准备视图、字段白名单、查询 schema 和模拟数据。翻页只传 `view` 与 `cursor`，游标过期或详情版本变化时重读首页。使用 `python3 -B terminal/tools/check_query.py terminal/apps/<slug>` 检查模拟数据。
 - `t.request` 拉取经 NAS 缓存的对象，**不用** `t.subscribe`。每次只允许一个在途请求，返回 `true` 或 `false,reason`。异步回调 `function(data,err)`，成功直接得到嵌套 Lua table，数组从 1 开始。动态实体应使用对象数组，并按长度复用有限控件或滚动窗口。失败 `data=nil`，错误包括 `offline`、`timeout`、`denied`、`unavailable`、`busy`。`data.simulated==true` 时务必显示模拟标记。未连接时提示而非回退模拟。每会话最多一个 `t.every(ms,fn)`，1000..60000ms。`t.exit()` 结束会话。结构化数据边界见 `docs/structured-data-contract.md`，仅使用以上公共子集。
 - 板端运行时提供精简 Lua base、`string`、`math`、`table`、`utf8` 和 `require('terminal')`、`require('lvgl')`。不开放 `os`、`io`、`debug`、`pcall` 或动态加载。可用 `tostring`、`tonumber`、`ipairs`、`pairs`、`type`、`#`、`..`、`//`、`%`。每轮最多 50000 条指令，Lua 堆 128 KiB。不要用阻塞循环。
