@@ -339,21 +339,10 @@ def serve():
     from collector_releases import Releases
     from card_store import CardStore
     service.enable_cards(CardStore())
-    class LegacyCards:
-        query = None
-        def get(self):
-            from sources import pack
-            path = Path.home()/'.local/share/metalio/cards.json'
-            try:
-                data = json.loads(path.read_text(encoding='utf-8'))
-                return OK, pack(data)
-            except (OSError, ValueError, TypeError, RecursionError):
-                return UNAVAILABLE, b''
     for name in list(os.environ):
         if name.startswith('METALIO_APP_'):
             os.environ.pop(name)
     service.sources = {name.encode(): src for name, src in registry(base/'collectors').items()}
-    service.sources.setdefault(b'cards', LegacyCards())
     # Only the registered smart-home reader needs these. Keep unrelated subprocesses clean.
     home = {k: os.environ.pop(k) for k in ('HASS_SERVER','HASS_TOKEN') if k in os.environ}
     if os.environ.get('METALIO_HA_LIGHTS'):

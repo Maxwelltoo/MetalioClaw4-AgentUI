@@ -96,6 +96,10 @@ metalio cards remove audio-demo
 
 发布输入会先投影和校验 A2UI 子集，SQLite 卡库位于 `~/.local/share/metalio/cards.sqlite3`，目录权限 0700、数据库权限 0600。`--ttl 0` 表示永久卡片，其他值为秒数。`action.cards` 只接受当前 revision、全局行号和值，prepare 结果必须由板端确认后才写入本地事件；事件不执行外部命令或智能家居动作。旧 `cards.json` 保留给 cards 应用的 `data.cards` 回退路径，新卡库与旧快照分开存放。
 
+同一名字、相同投影和相同 TTL 再发布时，已确认值和版本保持不变，过期时间重新计算。修改投影或 TTL 会重置整张卡。TTL 最长 31536000 秒。删除或过期后历史事件仍保留。卡片应用在前台每 15 秒检查一次，最后一张动态卡退出后重新读取原有快照。
+
+`metalio cards events --after 0 --limit 50 --card audio-demo` 按 ID 升序返回事件，读取不会消费。每次最多 100 条。处理成功后保存最后一条 `id`，下次用它作为 `--after`，各卡独立读取时分别保存游标。`revision` 是提交前的版本，`row` 是从 1 开始的全卡行号，`component`、`action`、`value` 是控件、事件名和确认值。`created_at` 使用 Unix 秒。读取方应按事件 ID 去重。旧会话 FIFO 保持原有行为。
+
 ## 本地测试
 
 在此目录运行 `/usr/bin/python3 -B -m unittest -v` 和 `systemd-analyze --user verify ./metalio.service`。测试使用回环 TCP、测试用临时目录、私有 Unix socket、临时随机测试密钥和合成样本，不访问真实设备或采集真实主机数据。
