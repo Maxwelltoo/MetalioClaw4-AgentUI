@@ -20,14 +20,15 @@ extern const lv_font_t *terminal_icon_font(void);
 extern const lv_font_t *terminal_font(int index);
 
 #define OBJ_META "terminal.widget"
-enum { MAX_WIDGETS = 76 };
+enum { MAX_WIDGETS = 160 };
 typedef enum { SCREEN, LABEL, BUTTON, TEXTAREA, CONTAINER, IMAGE, BAR, ARC, SLIDER, SWITCH } kind_t;
 typedef struct {
     lv_obj_t *obj, *text;
     kind_t kind;
     int click, preview;
     uint8_t initial;
-    bool tracking;
+    bool tracking, vertical;
+    lv_point_t press;
     bool icon;
     const char *icon_name;  /* Static token, never a borrowed Lua string. */
     const lv_font_t *plain_font;
@@ -36,7 +37,7 @@ typedef struct {
 } widget_t;
 
 static struct {
-    widget_t widgets[MAX_WIDGETS];
+    widget_t *widgets;
     unsigned count;
     size_t image_bytes;
     bool initialized, loaded, expired;
@@ -281,12 +282,41 @@ static int set_value(lua_State *L)
     lv_bar_set_value(w->obj, progress(L,2), LV_ANIM_OFF);
     return ok(L);
 }
+/* LVGL updates the knob before its pointer driver picks the scroll target.
+ * Give a mostly vertical first sample to the viewport, even if dx alone
+ * crosses the slider threshold. Once dragging, the slider owns the press. */
+static void scroll_control(lv_event_t *event)
+{
+    widget_t *w=lv_event_get_user_data(event);
+    lv_event_code_t code=lv_event_get_code(event);
+    if (code!=LV_EVENT_PRESSED && code!=LV_EVENT_PRESSING && code!=LV_EVENT_RELEASED) return;
+    lv_indev_t *dev=lv_event_get_indev(event);
+    if (!dev || lv_indev_get_type(dev)!=LV_INDEV_TYPE_POINTER) return;
+    if (code==LV_EVENT_PRESSED) {
+        lv_indev_get_point(dev,&w->press);
+        w->vertical=false;
+        return;
+    }
+    if (w->kind==SLIDER && lv_slider_is_dragged(w->obj)) return;
+    lv_point_t point;
+    lv_indev_get_point(dev,&point);
+    int dy=abs(point.y-w->press.y);
+    if (lv_indev_get_scroll_obj(dev) || (dy>=10 && dy>abs(point.x-w->press.x))) w->vertical=true;
+    if (w->vertical && code==LV_EVENT_PRESSING) lv_event_stop_processing(event);
+}
+
 static void control_event(lv_event_t *event)
 {
     widget_t *w=lv_event_get_user_data(event);
     if (ui.expired || !ui.loaded || !w->obj) return;
     lv_event_code_t code=lv_event_get_code(event);
     if (w->kind==SWITCH) {
+        if (code==LV_EVENT_PRESSED) w->initial=lv_obj_has_state(w->obj,LV_STATE_CHECKED);
+        if (code==LV_EVENT_VALUE_CHANGED && w->vertical) {
+            lv_obj_set_state(w->obj,LV_STATE_CHECKED,w->initial);
+            return;
+        }
+        if (code==LV_EVENT_RELEASED || code==LV_EVENT_PRESS_LOST) w->vertical=false;
         if (code==LV_EVENT_VALUE_CHANGED && w->click!=LUA_NOREF)
             ui.enqueue(w->click,UI_BOOLEAN,lv_obj_has_state(w->obj,LV_STATE_CHECKED));
         return;
@@ -294,12 +324,13 @@ static void control_event(lv_event_t *event)
     if (code==LV_EVENT_PRESSED) {
         w->tracking=true;
         w->initial=(uint8_t)lv_slider_get_value(w->obj);
-    } else if (w->tracking && code==LV_EVENT_VALUE_CHANGED && w->preview!=LUA_NOREF) {
+    } else if (w->tracking && !w->vertical && code==LV_EVENT_VALUE_CHANGED && w->preview!=LUA_NOREF) {
         ui.enqueue(-w->preview,UI_NUMBER,lv_slider_get_value(w->obj));
     } else if (w->tracking && (code==LV_EVENT_RELEASED || code==LV_EVENT_PRESS_LOST)) {
         w->tracking=false;
         int value=lv_slider_get_value(w->obj);
-        if (code==LV_EVENT_PRESS_LOST || lv_obj_has_flag(w->obj,LV_OBJ_FLAG_HIDDEN)) {
+        if (w->vertical || code==LV_EVENT_PRESS_LOST || lv_obj_has_flag(w->obj,LV_OBJ_FLAG_HIDDEN)) {
+            w->vertical=false;
             lv_slider_set_value(w->obj,w->initial,LV_ANIM_OFF);
             if (w->preview!=LUA_NOREF) ui.enqueue(-w->preview,UI_NUMBER,w->initial);
         } else if (w->click!=LUA_NOREF && value!=w->initial) {
@@ -334,7 +365,8 @@ bool terminal_bindings_tap_slider(lv_obj_t *slider, int x, int y)
 static int make_widget(lua_State *L, kind_t kind)
 {
     widget_t *parent = check(L);
-    bool child = parent->kind == CONTAINER && (kind == LABEL || kind == BUTTON || kind == IMAGE || kind == BAR);
+    bool child = parent->kind == CONTAINER && (kind == LABEL || kind == BUTTON || kind == IMAGE || kind == BAR ||
+                                                 kind == SLIDER || kind == SWITCH);
     if ((!child && parent->kind != SCREEN) || ui.count >= MAX_WIDGETS)
         return luaL_error(L, "invalid widget parent or no available slot");
     if (lua_isnoneornil(L, 2)) { lua_settop(L, 1); lua_newtable(L); }
@@ -416,6 +448,8 @@ static int make_widget(lua_State *L, kind_t kind)
             lv_slider_set_range(obj,0,100);
             lv_slider_set_value(obj,value,LV_ANIM_OFF);
         } else if (value) lv_obj_add_state(obj,LV_STATE_CHECKED);
+        if (child && !lv_obj_add_event_cb(obj,scroll_control,LV_EVENT_ALL | LV_EVENT_PREPROCESS,w))
+            return luaL_error(L,"scroll listener allocation failed");
         if (!lv_obj_add_event_cb(obj,control_event,LV_EVENT_ALL,w))
             return luaL_error(L,"control listener allocation failed");
         return 1;
@@ -713,16 +747,25 @@ void widgets_register(lua_State *L)
     luaL_newmetatable(L, OBJ_META);
     luaL_newlib(L, methods); lua_setfield(L, -2, "__index");
     lua_pushboolean(L, 0); lua_setfield(L, -2, "__metatable"); lua_pop(L, 1);
-    luaL_newlib(L, ui_api); lua_setfield(L, LUA_REGISTRYINDEX, "lvgl");
+    luaL_newlib(L, ui_api);
+    lua_pushboolean(L, 1); lua_setfield(L, -2, "scroll_controls");
+    lua_setfield(L, LUA_REGISTRYINDEX, "lvgl");
 }
 bool widgets_loaded(void) { return ui.loaded; }
 void widgets_detach(void)
 {
-    if (ui.widgets[0].obj) lv_obj_delete(ui.widgets[0].obj);
+    if (ui.widgets && ui.widgets[0].obj) lv_obj_delete(ui.widgets[0].obj);
+    free(ui.widgets);
     memset(&ui, 0, sizeof(ui));
 }
 bool widgets_attach(lv_obj_t *parent, widget_enqueue_t enqueue, void (*on_delete)(void))
 {
+#ifdef ESP_PLATFORM
+    ui.widgets = heap_caps_calloc(MAX_WIDGETS,sizeof(widget_t),MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    ui.widgets = calloc(MAX_WIDGETS,sizeof(widget_t));
+#endif
+    if (!ui.widgets) return false;
     ui.enqueue = enqueue;
     ui.on_delete = on_delete;
     lv_obj_t *root = lv_obj_create(parent);

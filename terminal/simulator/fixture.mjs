@@ -34,12 +34,14 @@ export function hostFor(path,{cards=false}={}) {
   const widgets=readFileSync('widgets.lua','utf8');
   const host=readFileSync('host.lua','utf8');
   const inbox=basename(base)==='inbox' ? readFileSync('inbox.lua','utf8') : 'return nil';
-  const doc=cards ? literal(JSON.parse(execFileSync(process.env.PYTHON || 'python3',['-B','-c',`
+  const docs=cards && basename(base)==='cards' ? literal(JSON.parse(execFileSync(process.env.PYTHON || 'python3',['-B','-c',`
 import json,sys
+from pathlib import Path
 sys.path.insert(0,'../../daemon')
 from card_catalog import project
-print(json.dumps(project(json.load(open('../examples/a2ui/demo.json')))))`]))) : 'nil';
-  const panel=basename(base)==='cards' ? `(function(doc)\n${readFileSync('cards.lua','utf8')}\nend)(${doc})` : 'nil';
+print(json.dumps([dict(card=name, **project(json.loads(Path('../examples/a2ui',name+'.json').read_bytes())))
+                  for name in ('demo','status')]))`]))) : '{}';
+  const panel=basename(base)==='cards' ? `(function(docs)\n${readFileSync('cards.lua','utf8')}\nend)(${docs})` : 'nil';
   return `local cards=${panel}\nlocal simulatedData=${literal(data)}\nlocal assetBytes=${literal(assetsFor(base))}\n`+
     `local queryFixtures=${literal(queryFixtures)}\nlocal prepareQuery=(function()\n${readFileSync('query.lua','utf8')}\nend)()\n`+
     `local function loadControls()\n${readFileSync('../runtime/controls.lua','utf8')}\nend\n`+

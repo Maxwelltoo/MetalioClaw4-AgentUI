@@ -2,7 +2,6 @@ import csv
 import io
 import json
 import unittest
-from unittest.mock import patch
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -31,31 +30,6 @@ class Tests(unittest.TestCase):
         row.update(time=NOW.isoformat(), model='glm-5', handed_on='false', error='false')
         lines = iter([','.join(header), ','.join(row[k] for k in header)])
         self.assertEqual(collect.summarize(lines, '', NOW)['total']['calls'], 1)
-
-    def test_optional_timeout_after_usage(self):
-        with patch.object(collect, 'usage', return_value=sample({})) as usage, \
-                patch.object(collect.subprocess, 'check_output') as accounts:
-            def timeout(*args, **kwargs):
-                usage.assert_called_once()
-                self.assertLessEqual(kwargs['timeout'], 9)
-                raise collect.subprocess.TimeoutExpired('accounts', 9)
-            accounts.side_effect = timeout
-            result = json.loads(collect.collect())
-            accounts.assert_called_once()
-            self.assertEqual(result['total']['calls'], 1)
-            self.assertNotIn('accounts', result)
-
-    def test_no_local_retry(self):
-        with patch.object(collect.sys, 'argv', ['collect.py']), patch.object(collect, 'collect') as worker, \
-                patch.object(collect.subprocess, 'run', side_effect=OSError) as run:
-            with self.assertRaises(OSError):
-                collect.main()
-            worker.assert_not_called()
-            run.assert_called_once()
-            args = run.call_args.args[0]
-            self.assertIn('MemoryMax=128M', args)
-            self.assertIn('RuntimeMaxSec=11', args)
-            self.assertEqual(args[-1], '--worker')
 
     def test_retry(self):
         d = sample(dict(handed_on='true', error='true', status=502),

@@ -176,4 +176,6 @@ void metalio_bridge(lua_State *L) {
         {"_input",input_text},{"_progress",progress},{"_symbol",symbol},{NULL,NULL}
     };
     luaL_setfuncs(L, methods, 0);
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "scroll_controls");
 }

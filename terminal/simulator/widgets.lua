@@ -6,6 +6,7 @@ local colors={bg=0x101211,card=0x191c1a,raised=0x222624,text=0xf3f2ed,muted=0xa2
     accent=0xff6d00,ink=0x101211,warning=0xf0b449,danger=0xff5b51,green=0x5bdba0}
 local fonts,icons={},{}
 local screen,ring,keyboard,visible
+local containers=setmetatable({},{__mode='k'})
 local listeners=setmetatable({},{__mode='k'})
 local function subscribe(o,event,fn)
     local state=listeners[o]
@@ -230,7 +231,7 @@ for _,kind in ipairs({'container','label','button','textarea','bar','image','arc
         if kind=='container' then params.scroll=nil end
         if kind=='bar' or kind=='arc' or kind=='slider' then params.min=0;params.max=100 end
         if kind=='slider' or kind=='switch' then
-            assert(parent==screen,'controls require a screen parent')
+            assert(parent==screen or (lv.scroll_controls and containers[parent]),'controls require a screen or container parent')
             assert(math.type(params.w)=='integer' and math.type(params.h)=='integer' and params.w>0 and params.h>0,'control size required')
             if params.value==nil then params.value=kind=='slider' and 0 or false end
             checkValue(kind,params.value)
@@ -243,6 +244,7 @@ for _,kind in ipairs({'container','label','button','textarea','bar','image','arc
         elseif kind=='label' then iconLabels[o]={text=opts.text or ''}
         elseif kind=='container' then
             o:set_style({pad=0,border_width=0,bg_opa=0,radius=0})
+            containers[o]=true
             o:set_scroll({dir='ver',scrollbar='auto'})
         elseif kind=='arc' then lv._arc(o)
         elseif kind=='image' then o:set_src(opts.src)

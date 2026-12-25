@@ -11,6 +11,11 @@ file(GLOB_RECURSE lv_sources CONFIGURE_DEPENDS "${LVGL_DIR}/src/*.c")
 add_library(native_lvgl STATIC ${lv_sources})
 target_include_directories(native_lvgl PUBLIC "${LVGL_DIR}")
 target_compile_definitions(native_lvgl PUBLIC LV_CONF_SKIP=1)
+# The desktop LVGL fallback pool is too small for 160 handles and button captions.
+# Preserve explicit test configurations. ESP-IDF supplies its own allocator.
+if(NOT CMAKE_C_FLAGS MATCHES "-DLV_MEM_SIZE=")
+    target_compile_definitions(native_lvgl PUBLIC LV_MEM_SIZE=524288)
+endif()
 file(GLOB lua_sources CONFIGURE_DEPENDS "${LUA_DIR}/l*.c")
 list(REMOVE_ITEM lua_sources "${LUA_DIR}/lua.c" "${LUA_DIR}/luac.c" "${LUA_DIR}/ltests.c")
 add_library(native_lua STATIC ${lua_sources})

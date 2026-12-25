@@ -36,19 +36,32 @@ try {
     await page.waitForFunction(([tag,n])=>document.querySelector('#log').value.split(tag).length>n,[tag,n],{timeout:5000});
     await page.waitForTimeout(180);
   };
-  const query='QUERY_SIMULATED ',prepare='CARD_PREPARE',confirm='CARD_CONFIRM';
-  await wait(query+'3',1);
+  const demo='CARD_PAGE demo 3',status='CARD_PAGE status 1',prepare='CARD_PREPARE',confirm='CARD_CONFIRM';
+  await wait(demo,1);
   const canvas=page.locator('#canvas'),box=await canvas.boundingBox();
   const pos=(x,y)=>[box.x+x*box.width/720,box.y+y*box.height/720];
   const click=async(x,y)=>{await page.mouse.click(...pos(x,y),{delay:90});await page.waitForTimeout(120);};
   const rgb=(x,y)=>canvas.evaluate((c,[x,y])=>Array.from(c.getContext('2d').getImageData(x,y,1,1).data.slice(0,3)),[x,y]);
   const capture=name=>canvas.screenshot({path:`results/cards-${name}.png`});
   mkdirSync('results',{recursive:true});
-  const refresh=async(x,y)=>{const n=await count(query);await click(x,y);await wait(query,n+1);};
-  const approve=async(x,y)=>{
+  const drag=async(x,y,dx,dy)=>{
+    await page.mouse.move(...pos(x,y));await page.mouse.down();
+    try {
+      for(let i=1;i<=10;i++) {
+        await page.mouse.move(...pos(x+dx*i/10,y+dy*i/10));
+        await page.waitForTimeout(24);
+      }
+    } finally {await page.mouse.up();}
+    await page.waitForTimeout(950);
+  };
+  const expectPage=async(tag,action)=>{
+    const n=await count(tag);await action();await wait(tag,n+1);
+  };
+  const approve=async(x,y,event)=>{
     const p=await count(prepare),a=await count(confirm);
-    await click(x,y);await wait(prepare,p+1);await refresh(504,485);
+    await click(x,y);await wait(prepare,p+1);await expectPage(demo,()=>click(504,485));
     assert.equal(await count(confirm),a+1);
+    assert.ok((await log()).includes(confirm+' '+event));
   };
   await capture('interactive');
   const accent=await rgb(120,245),track=await rgb(430,245);
@@ -60,18 +73,38 @@ try {
   await click(418,654);await click(600,365);await click(215,485);
   assert.equal(await count(confirm),0);assert.equal(await count(prepare),1);
   assert.deepEqual(await rgb(430,245),track);await capture('cancelled');
-  await approve(500,245);assert.deepEqual(await rgb(430,245),accent);
-  const power=await rgb(566,365);await approve(600,365);assert.notDeepEqual(await rgb(566,365),power);
-  await approve(360,533);assert.deepEqual(await rgb(290,533),accent);
-  await capture('updated');await refresh(418,654);await capture('second');
-  await approve(360,365);await refresh(418,654);await capture('third');
-  assert.notDeepEqual(await rgb(290,533),accent);
-  await refresh(225,654);await refresh(225,654);await refresh(612,654);
+  assert.equal(await count(status),0,'slider drag changed cards');
+  await approve(500,245,'volume ');assert.deepEqual(await rgb(430,245),accent);
+  const power=await rgb(566,365);await approve(600,365,'power false');assert.notDeepEqual(await rgb(566,365),power);
+  await approve(360,533,'mode 2');assert.deepEqual(await rgb(290,533),accent);
+  await capture('updated');
+  // A vertical drag starting on an interactive child must scroll without a commit.
+  for(const [x,y] of [[360,245],[600,365]]) {
+    await drag(x,y,18,180-y);
+    assert.notDeepEqual(await rgb(430,245),accent,'did not scroll over control');
+    await drag(190,180,0,355);await drag(190,180,0,355);
+    assert.deepEqual(await rgb(430,245),accent,'did not restore slider');
+    assert.equal(await count(prepare),4,'scroll produced a proposal');
+  }
+  for(let i=0;i<2;i++)await drag(220,530,0,-350);
+  await capture('bottom');
+  assert.deepEqual(await rgb(120,220),accent,'missing button in scrolled content');
+  await approve(360,220,'apply true');
+  assert.deepEqual(await rgb(120,220),accent,'confirmation lost scroll position');
+  await expectPage(status,()=>drag(575,220,-420,0));
+  await capture('status');
+  assert.deepEqual(await rgb(120,505),accent,'second card not shown');
+  await expectPage(demo,()=>drag(120,350,420,0));
+  assert.deepEqual(await rgb(120,220),accent,'switching cards lost position');
+  await expectPage(status,()=>click(590,101));
+  await expectPage(demo,()=>click(590,101));
+  await drag(200,185,0,350);await drag(200,185,0,350);
+  await capture('restored');
   assert.deepEqual(await rgb(430,245),accent);assert.deepEqual(await rgb(290,533),accent);
   assert.equal(await count(confirm),4);assert.equal(await count(prepare),5);
   await click(76,654);await page.waitForFunction(()=>window.rc===0,null,{timeout:5000});
   assert.doesNotMatch(await log(),/callback error|assertion failed/);assert.deepEqual(errors,[]);
-  console.log('Cards passed: drag, cancel, modal isolation, four confirmations, three pages and refresh');
+  console.log('Cards passed: drag, cancel, four confirmations, scroll over controls, two cards and position restoration');
 } catch(err) {
   if(page)console.error((await page.inputValue('#log')).slice(-1400));
   throw err;

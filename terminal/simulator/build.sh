@@ -47,6 +47,20 @@ if body.count(marker)!=1: raise SystemExit('unexpected ESP-Claw event trampoline
 events.write_text(body.replace(marker,'''    if (sub->code == LV_EVENT_GESTURE && sub->record->type == LUA_LVGL_OBJ_SCREEN) {
         lv_indev_t *dev = lv_indev_active();
         sub->record->value_cache = dev ? lv_indev_get_gesture_dir(dev) : LV_DIR_NONE;
+        if (sub->record->value_cache == LV_DIR_LEFT || sub->record->value_cache == LV_DIR_RIGHT)
+            lv_indev_wait_release(dev);  // A horizontal swipe must not click the button underneath.
+    }
+    if (sub->code == LV_EVENT_RELEASED && sub->record->type == LUA_LVGL_OBJ_SLIDER) {
+        lv_indev_t *dev = lv_indev_active();
+        if (dev && lv_indev_get_scroll_obj(dev)) {
+            // The deferred Lua callback runs after LVGL has cleared its scroll target.
+            // Deliver the same cancellation as a lost press, including preview rollback.
+            for (lua_lvgl_event_sub_t *lost = sub->record->events; lost; lost = lost->next) {
+                if (lost->code == LV_EVENT_PRESS_LOST && !lost->queued && !lost->dead)
+                    lua_lvgl_enqueue_sub_locked(lost);
+            }
+            return;
+        }
     }
 '''+marker))
 cmake=root/'tools/lua_lvgl_web_sim/CMakeLists.txt'

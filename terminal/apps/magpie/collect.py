@@ -1,19 +1,19 @@
 """Read the local Magpie ledger and subscription windows. Never forward source rows."""
-import time
-from itertools import chain
 import csv
+import gzip
 import io
 import json
+from itertools import chain
 import re
-import signal
-import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-CLI = Path.home() / '.local/bin/magpie'
+CONFIG = Path.home() / '.config' / 'magpie'
+LEDGER = CONFIG / 'usage.jsonl'
+QUOTAS = CONFIG / 'quotas.json'
 TOKENS = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')
 REQUIRED = {'time', 'model', 'cost_usd', 'error', 'handed_on', *TOKENS}
 
@@ -145,9 +145,21 @@ def encode(data):
 
 
 def summarize(text, line, now):
-    reader = csv.DictReader(io.StringIO(text) if isinstance(text, str) else text, strict=True)
-    if not REQUIRED.issubset(reader.fieldnames or []):
-        raise ValueError
+    if isinstance(text, str):
+        reader = csv.DictReader(io.StringIO(text), strict=True)
+        if not reader.fieldnames or not REQUIRED.issubset(reader.fieldnames):
+            raise ValueError
+    else:
+        iterator = iter(text)
+        first = next(iterator, None)
+        if isinstance(first, str):
+            reader = csv.DictReader(chain((first,), iterator), strict=True)
+            if not reader.fieldnames or not REQUIRED.issubset(reader.fieldnames):
+                raise ValueError
+        elif isinstance(first, dict) and REQUIRED.issubset(first):
+            reader = chain((first,), iterator)
+        else:
+            raise ValueError
     total, models = Part(), defaultdict(Part)
     bins = [Part() for _ in range(4)]
     failed = 0
@@ -162,9 +174,17 @@ def summarize(text, line, now):
             raise ValueError
         if age > 86400:  # aged out during CLI execution
             continue
-        final = {'true': False, 'false': True}[row['handed_on']]
-        failed += final and {'true': True, 'false': False}[row['error']]
-        cost = Decimal(row['cost_usd']) if row['cost_usd'] else None
+        handed = row['handed_on']
+        if isinstance(handed, str):
+            handed = handed.lower() == 'true'
+        error = row['error']
+        if isinstance(error, str):
+            error = error.lower() == 'true'
+        if row.get('rejected'):
+            continue
+        final = not handed
+        failed += final and error
+        cost = Decimal(str(row['cost_usd'])) if row['cost_usd'] not in (None, '') else None
         if cost is not None and (not cost.is_finite() or cost < 0):
             raise ValueError
         counts = [int(row[k]) if row[k] else None for k in TOKENS]
@@ -196,48 +216,87 @@ def summarize(text, line, now):
                 models=detail, model_count=len(models), trend=trend, **quotas(line))
 
 
-def usage():
-    # Read one CSV record at a time. Reap the producer even on malformed input.
-    with subprocess.Popen([CLI, 'usage', '--csv', '--days', '1'], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8') as proc:
-        try:
-            signal.alarm(7)
-            first = proc.stdout.readline()
-            data = summarize(chain((first,), proc.stdout), '', datetime.now(timezone.utc))
-            if proc.wait():
-                raise ValueError('usage failed')
-            return data
-        finally:
-            signal.alarm(0)
-            if proc.poll() is None:
-                proc.kill()
+def _jsonl_rows(now):
+    # Read archived and live files directly. A partial final append is ignored.
+    if not LEDGER.is_file():
+        raise ValueError('usage ledger missing')
+    archive = {}
+    for path in CONFIG.joinpath('usage-archive').glob('usage-*.jsonl*'):
+        match = re.fullmatch(r'usage-(\d{6})\.jsonl(\.gz)?', path.name)
+        if match and (int(match.group(1)) not in archive or not path.name.endswith('.gz')):
+            archive[int(match.group(1))] = path
+    for path in [archive[n] for n in sorted(archive)] + [LEDGER]:
+        opener = gzip.open if path.name.endswith('.gz') else open
+        with opener(path, 'rb') as stream:
+            for raw in stream:
+                if not raw.endswith(b'\n'):
+                    break
+                try:
+                    row = json.loads(raw)
+                    if row.get('source') in {'probe', 'mcp', 'search'}:
+                        continue
+                    when = datetime.fromisoformat(row['t'].replace('Z', '+00:00'))
+                    age = (now - when).total_seconds()
+                    if not 0 <= age <= 86400:
+                        continue
+                    canceled = row.get('status') == 499 and (
+                        row.get('err_type') == 'agent_canceled' or
+                        row.get('err') == 'the agent canceled the request')
+                    yield {
+                        'time': row['t'], 'model': row.get('model', ''),
+                        'served_model': row.get('served', ''),
+                        'input_tokens': row.get('in'), 'output_tokens': row.get('out'),
+                        'cache_read_tokens': row.get('cache_read', row.get('cr')),
+                        'cache_write_tokens': row.get('cache_write', row.get('cw')),
+                        'cost_usd': row.get('cost_usd', row.get('cost')),
+                        'error': bool(row.get('error', row.get('err')) or
+                                      (isinstance(row.get('status'), int) and row['status'] >= 400)) and not canceled,
+                        'handed_on': bool(row.get('handed_on', False)),
+                        'rejected': bool(row.get('rejected')) or
+                                    (not row.get('provider') and (row.get('status') or 0) >= 400),
+                    }
+                except (ValueError, TypeError, KeyError, UnicodeError, json.JSONDecodeError):
+                    continue
+
+
+def _quota_rows():
+    if not QUOTAS.is_file():
+        return []
+    data = json.loads(QUOTAS.read_bytes())
+    if not isinstance(data, dict):
+        raise ValueError('invalid quota snapshot')
+    result = []
+    for index, value in enumerate(data.values(), 1):
+        if not isinstance(value, dict):
+            continue
+        quota = value.get('quota') if isinstance(value.get('quota'), dict) else value
+        windows = []
+        for window in quota.get('windows') or []:
+            if not isinstance(window, dict):
+                continue
+            name = window.get('name')
+            used = window.get('used')
+            limit = window.get('limit')
+            spent = window.get('spent')
+            if not (isinstance(used, (int, float)) and 0 <= used <= 100):
+                used = (100 * spent / limit if isinstance(spent, (int, float)) and
+                        isinstance(limit, (int, float)) and limit > 0 else None)
+            windows.append({'name': name, 'used': used})
+        result.append({'agent': 'Account', 'windows': windows})
+    return result
 
 
 def collect():
-    deadline = time.monotonic() + 10
-    data = usage()
-    try:
-        accounts = subprocess.check_output([CLI, 'accounts', '--json'], stdin=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, timeout=min(9, max(0, deadline-time.monotonic())))
-        data.update(subscriptions(json.loads(accounts)))
-    except (OSError, UnicodeError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
-        pass
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    data = summarize(_jsonl_rows(now), '', now)
+    rows = _quota_rows()
+    if rows:
+        data.update(subscriptions(rows))
     return encode(data)
 
 
 def main():
-    if sys.argv[1:] == ['--worker']:
-        sys.stdout.buffer.write(collect())
-        return
-    # All heavy work, including CSV parsing, belongs to a separate user cgroup.
-    # A fixed unit name also prevents overlapping cold loads during an update.
-    # Fail closed if the manager is unavailable. Never retry inside metalio.service.
-    subprocess.run(['/usr/bin/systemd-run', '--user', '--quiet', '--wait', '--pipe', '--collect',
-                    '--unit=metalio-magpie', '-p', 'MemoryMax=128M', '-p', 'RuntimeMaxSec=11',
-                    '-p', 'TimeoutStopSec=1', '-p', 'NoNewPrivileges=yes', '-p', 'LimitCORE=0',
-                    '-p', 'UMask=0077', '--setenv=GOMEMLIMIT=48MiB',
-                    '/usr/bin/python3', '-I', '-B', str(Path(__file__).resolve()), '--worker'],
-                   stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    sys.stdout.buffer.write(collect())
 
 
 if __name__ == '__main__':

@@ -303,6 +303,65 @@ static void test_controls(lv_obj_t *parent, const terminal_host_t *host) {
     terminal_bindings_stop();
     CHECK(!blocks && !lv_obj_get_child_count(parent));
 }
+static void test_scroll_controls(lv_obj_t *parent, const terminal_host_t *host) {
+    const char script[] =
+        "local l=require('lvgl');assert(l.scroll_controls==true);l.init();local s=l.create_screen();"
+        "local v=l.container(s,{w=280,h=170,scroll='vertical'});"
+        "local a=l.slider(v,{x=10,y=70,w=200,h=20,value=10});"
+        "local b=l.switch(v,{x=10,y=115,w=90,h=45,value=true});"
+        "l.label(v,{y=480,w=1,h=1,text=''});local out=l.label(s,{y=190,text=''});"
+        "local seq='';local function add(c) seq=seq..c;out:set_text(seq) end;"
+        "s:on('left',function() add('L') end);s:on('right',function() add('R') end);"
+        "local preview=10;a:on('preview',function(n) preview=n end);"
+        "a:on('commit',function(n) assert(n==preview);add('A'..n) end);"
+        "b:on('commit',function(on) add(on and 'T' or 'F') end);s:load()";
+    CHECK(terminal_bindings_start(parent,script,strlen(script),host,NULL,0));
+    lv_obj_update_layout(parent);
+    lv_obj_t *root=lv_obj_get_child(parent,0), *out=lv_obj_get_child(root,1);
+    lv_obj_t *view=lv_obj_get_child(root,0), *slider=lv_obj_get_child(view,0), *toggle=lv_obj_get_child(view,1);
+    lv_indev_t *dev=lv_indev_create();
+    lv_indev_set_type(dev,LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(dev,read_pointer);
+    // A single diagonal sample may cross both scroll and drag thresholds.
+    for (int i=0;i<4;++i) {
+        drag(i==2 ? 42 : 110, i==2 ? 137 : 80, i==1 ? 11 : 0, i==3 ? 14 : -13);
+        if (i!=3) CHECK(lv_obj_get_scroll_y(view)>0);
+        CHECK(!*lv_label_get_text(out) && lv_slider_get_value(slider)==10 && lv_obj_has_state(toggle,LV_STATE_CHECKED));
+        for (int n=0;n<120 && lv_obj_is_scrolling(view);n++) {lv_tick_inc(35);lv_timer_handler();}
+        CHECK(!lv_obj_is_scrolling(view));
+        lv_obj_scroll_to_y(view,0,LV_ANIM_OFF);
+        lv_obj_update_layout(parent);
+    }
+    drag(30,80,25,1);
+    CHECK(!strcmp(lv_label_get_text(out),"A85") && lv_obj_get_scroll_y(view)==0);
+    drag(110,80,0,0);
+    drag(42,137,0,0);
+    CHECK(!strcmp(lv_label_get_text(out),"A85A50F"));
+    lv_indev_delete(dev);
+    terminal_bindings_stop();
+    CHECK(!blocks && !lv_obj_get_child_count(parent));
+}
+
+static void test_widget_budget(lv_obj_t *parent, const terminal_host_t *host) {
+    const char script[] =
+        "local l=require('lvgl');l.init();local s=l.create_screen();"
+        "local v=l.container(s,{w=280,h=170,scroll='vertical'});local rows={};"
+        "for i=1,12 do local o={y=i*144,w=200,h=22};local r={l.label(v,o),l.label(v,o),l.label(v,o),"
+        "l.slider(v,o),l.switch(v,o),l.bar(v,o)};rows[i]=r;"
+        "r[4]:on('commit',function(n) r[1]:set_text(n) end);r[4]:on('preview',function(n) r[2]:set_text(n) end);"
+        "r[5]:on('commit',function(b) r[3]:set_text(tostring(b)) end);"
+        "for j=7,11 do r[j]=l.button(v,o);r[j]:on('clicked',function() r[1]:set_text(j) end) end end;"
+        "for i=1,26 do l.label(s,{text='extra'}) end;s:load()";
+    CHECK(terminal_bindings_start(parent,script,strlen(script),host,NULL,0));
+    CHECK(lv_obj_get_child_count(lv_obj_get_child(lv_obj_get_child(parent,0),0))==132);
+    terminal_bindings_stop();
+    const char overflow[] = "local l=require('lvgl');l.init();local s=l.create_screen();"
+                            "for i=1,160 do l.label(s,{}) end;s:load()";
+    CHECK(!terminal_bindings_start(parent,overflow,strlen(overflow),host,NULL,0));
+    CHECK(strstr(terminal_bindings_error(),"no available slot"));
+    CHECK(!blocks && !lv_obj_get_child_count(parent));
+}
+
 static void test_pointer(lv_obj_t *parent, const terminal_host_t *host) {
     const char script[] =
         "local l=require('lvgl');l.init();local s=l.create_screen();"
@@ -417,6 +476,8 @@ int main(int argc, char **argv) {
     lv_tick_inc(30);lv_timer_handler();CHECK(!blocks && !*terminal_bindings_error());
     test_pointer(parent, &host);
     test_controls(parent, &host);
+    test_scroll_controls(parent, &host);
+    test_widget_budget(parent, &host);
     test_scroll(parent, &host);
     test_remote(parent, &host);
     host.keyboard=keyboard;host.keyboard_visible=keyboard_visible;host.ring=ring;
