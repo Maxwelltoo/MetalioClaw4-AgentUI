@@ -4,9 +4,9 @@
 
 ## 采集进程与内存
 
-采集器直接读取 `~/.config/magpie/usage.jsonl` 及 `usage-archive/`，并读取 Magpie 已保存的 `quotas.json` 快照。不会调用 `magpie` CLI、不会访问厂商接口，也不会创建额外的 systemd 服务。日志按滚动 24 小时筛选，跳过未完成的最后一行和 probe/search/mcp 行；额度使用最近一次成功读数，过期时仍标记为快照数据。
+采集器直接读取 `~/.config/magpie/usage.jsonl`（必要时附带近期归档）、`~/.cache/magpie/catalog-asks-v1.json` 价格缓存和 `~/.config/magpie/quotas.json` 额度快照。不会调用 `magpie` CLI、不会访问厂商接口，也不会创建额外的 systemd 服务。日志按滚动 24 小时筛选，跳过未完成的最后一行和 probe/search/mcp 行，按缓存目录计算阶梯价与峰时费用，未命中价格的记录标为缺价；额度只收录近期活跃且包含窗口读数的账号，不转发账号标识。
 
-旧版并行采集在独立的 128 MiB 测试组中触发 OOM。线上若内置版本仍为旧版，请保留独立更新，避免用 `remove` 或 `rollback` 切回旧采集器。验证时检查主服务 PID、`NRestarts` 和两个组的 `memory.peak`。临时单元退出后会回收，需在冷加载期间采样。
+旧版并行 CLI 采集在 128 MiB 限额下会触发 OOM。更新为直读版后采集仍在主服务内以低内存完成；若线上升版未同步内置源码，请保留独立更新，不要回退到旧 builtin。
 
 ## 统计口径
 

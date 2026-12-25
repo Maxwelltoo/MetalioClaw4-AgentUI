@@ -1,6 +1,8 @@
 import csv
+import gzip
 import io
 import json
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +26,80 @@ def sample(*rows, line=''):
 
 
 class Tests(unittest.TestCase):
+    def test_jsonl_live_archive_and_probe_filter(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp)
+            archive = config/'usage-archive'
+            archive.mkdir()
+            archived = dict(t=(NOW-timedelta(hours=12)).isoformat(), model='glm-5',
+                            provider='p', **{'in':10,'out':4,'cache_read':0,'cache_write':0})
+            with gzip.open(archive/'usage-000001.jsonl.gz', 'wb') as stream:
+                stream.write(json.dumps(archived).encode()+b'\n')
+            live = config/'usage.jsonl'
+            current = dict(t=NOW.isoformat(), model='glm-5', provider='p', **{
+                'in':20,'out':8,'cache_read':2,'cache_write':0,'cost':0.25})
+            probe = current | {'source':'probe'}
+            live.write_bytes(b'\n'.join(json.dumps(row).encode() for row in (current,probe)) + b'\npartial')
+            prices_file = config/'catalog-asks-v1.json'
+            ask_key = '\0'.join(['p', 'p', 'glm-5', '', '', '', '', '0', '0'])
+            prices_file.write_text(json.dumps({
+                'Asks': {
+                    ask_key: json.dumps({
+                        'p': {'input': 1000.0, 'output': 2000.0, 'cache_read': 100.0, 'cache_write': 0.0}
+                    })
+                }
+            }))
+            old=(collect.CONFIG,collect.LEDGER,collect.PRICE_CACHE)
+            collect.CONFIG,collect.LEDGER,collect.PRICE_CACHE=config,live,prices_file
+            try:
+                rows=list(collect._jsonl_rows(NOW))
+                self.assertEqual(len(rows),2)
+                result=collect.summarize(rows,'',NOW)
+                self.assertEqual(result['total']['calls'],2)
+                self.assertEqual(result['total']['tokens'],'44')
+                self.assertEqual(result['usage']['input'],'30')
+                self.assertEqual(result['usage']['write'],'0')
+                self.assertEqual(result['total']['usd'],'0.268')
+            finally:
+                collect.CONFIG,collect.LEDGER,collect.PRICE_CACHE=old
+
+    def test_direct_empty_ledger_and_quota_filtering(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp)
+            live = config/'usage.jsonl'
+            live.write_bytes(b'')
+            quotas_file = config/'quotas.json'
+            quotas_file.write_text(json.dumps({
+                'codex|private@example.invalid': {
+                    'at': NOW.isoformat(),
+                    'quota': {'provider': 'codex', 'windows': [{'name': '5 hours', 'used': 25}]}
+                },
+                'stale|old@example.invalid': {
+                    'at': (NOW - timedelta(days=3)).isoformat(),
+                    'quota': {'provider': 'claude', 'windows': [{'name': '7 days', 'used': 90}]}
+                },
+                'balance|user@example.invalid': {
+                    'at': NOW.isoformat(),
+                    'quota': {'provider': 'other', 'windows': []}
+                },
+            }))
+            old = (collect.CONFIG, collect.LEDGER, collect.QUOTAS, collect.PRICE_CACHE)
+            collect.CONFIG, collect.LEDGER, collect.QUOTAS, collect.PRICE_CACHE = (
+                config, live, quotas_file, config/'missing.json')
+            try:
+                rows = list(collect._jsonl_rows(NOW))
+                self.assertEqual(rows, [])
+                result = collect.summarize(rows, '', NOW)
+                self.assertEqual(result['total'], dict(calls=0, missing=0))
+                qrows = collect._quota_rows(NOW)
+                self.assertEqual(len(qrows), 1)
+                self.assertEqual(qrows[0]['agent'], 'codex')
+                subs = collect.subscriptions(qrows)
+                self.assertEqual(subs['accounts'], [dict(name='codex-01', windows=['5h 25%'])])
+                self.assertNotIn('private', json.dumps(subs))
+            finally:
+                collect.CONFIG, collect.LEDGER, collect.QUOTAS, collect.PRICE_CACHE = old
+
     def test_streaming_csv(self):
         header = sorted(collect.REQUIRED)
         row = dict.fromkeys(header, '1')

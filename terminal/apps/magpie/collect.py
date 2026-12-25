@@ -12,10 +12,14 @@ from decimal import Decimal
 from pathlib import Path
 
 CONFIG = Path.home() / '.config' / 'magpie'
+CACHE = Path.home() / '.cache' / 'magpie'
 LEDGER = CONFIG / 'usage.jsonl'
 QUOTAS = CONFIG / 'quotas.json'
+PRICE_CACHE = CACHE / 'catalog-asks-v1.json'
 TOKENS = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')
 REQUIRED = {'time', 'model', 'cost_usd', 'error', 'handed_on', *TOKENS}
+ALLOWED_AGENTS = ('codex', 'claude', 'gemini', 'copilot', 'cursor',
+                  'factory', 'antigravity', 'workbuddy', 'grok')
 
 
 def compact(n):
@@ -66,7 +70,7 @@ def subscriptions(rows):
               'Free usage':'Free', 'Total':'Total', 'Agent hours':'Hours'}
     for i, row in enumerate(rows[:24], 1):
         agent = row.get('agent')
-        if agent not in ('codex','claude','gemini','copilot','cursor','factory','antigravity','workbuddy','grok'):
+        if agent not in ALLOWED_AGENTS:
             agent = 'Account'
         windows = []
         for j, window in enumerate(row.get('windows') or [], 1):
@@ -144,6 +148,86 @@ def encode(data):
             raise ValueError
 
 
+def _parse_time(value):
+    return datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+
+
+def _in_peak(peak, when):
+    if not peak:
+        return False
+    utc = when.astimezone(timezone.utc)
+    if utc.weekday() >= 5:
+        return False
+    hour = utc.hour
+    if peak == 'ollama':
+        return 12 <= hour < 18
+    if peak in ('weekdays', 'deepseek'):
+        return 1 <= hour < 4 or 6 <= hour < 10
+    return False
+
+
+def _load_prices():
+    if not PRICE_CACHE.is_file():
+        return {}
+    try:
+        raw = json.loads(PRICE_CACHE.read_bytes())
+        asks = raw.get('Asks') if isinstance(raw, dict) else None
+        if not isinstance(asks, dict):
+            return {}
+        parsed = {}
+        for key, val in asks.items():
+            if not isinstance(key, str) or not key.startswith('p\0') or not isinstance(val, str):
+                continue
+            try:
+                obj = json.loads(val)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and isinstance(obj.get('p'), dict):
+                parsed[key] = obj['p']
+        return parsed
+    except (OSError, ValueError, TypeError, UnicodeError):
+        return {}
+
+
+def _estimate_cost(row, when, prices):
+    explicit = row.get('cost_usd') if 'cost_usd' in row else row.get('cost')
+    if explicit is not None and explicit != '':
+        return explicit
+    inp = row.get('in') or 0
+    out = row.get('out') or 0
+    if not prices or inp + out <= 0:
+        return ''
+    model = row.get('model') or ''
+    served = (row.get('served') or '').strip()
+    if served == model:
+        served = ''
+    base_parts = ['p', row.get('provider') or '', model, served,
+                  row.get('session_provider') or '', row.get('effort') or '',
+                  row.get('providerKeyId') or '', '0', '0']
+    price = prices.get('\0'.join(base_parts))
+    if price is None and row.get('ep'):
+        price = prices.get('\0'.join([*base_parts, row['ep']]))
+    if not isinstance(price, dict):
+        return ''
+    cr = row.get('cache_read', row.get('cr')) or 0
+    cw = row.get('cache_write', row.get('cw')) or 0
+    cw1h = min(max(row.get('cache_write_1h') or 0, 0), max(cw, 0))
+    prompt = inp + cr + cw
+    flat = price
+    for tier in price.get('tiers') or ():
+        if isinstance(tier, dict) and prompt > (tier.get('above') or 0):
+            flat = {**price, **tier}
+    one_h = flat.get('cache_write_1h') or flat.get('cache_write') or 0
+    cost = (inp * (flat.get('input') or 0) +
+            out * (flat.get('output') or 0) +
+            cr * (flat.get('cache_read') or 0) +
+            (cw - cw1h) * (flat.get('cache_write') or 0) +
+            cw1h * one_h) / 1e6
+    if _in_peak(price.get('peak'), when):
+        cost *= 2
+    return f'{cost:.6f}'
+
+
 def summarize(text, line, now):
     if isinstance(text, str):
         reader = csv.DictReader(io.StringIO(text), strict=True)
@@ -152,7 +236,9 @@ def summarize(text, line, now):
     else:
         iterator = iter(text)
         first = next(iterator, None)
-        if isinstance(first, str):
+        if first is None:
+            reader = ()
+        elif isinstance(first, str):
             reader = csv.DictReader(chain((first,), iterator), strict=True)
             if not reader.fieldnames or not REQUIRED.issubset(reader.fieldnames):
                 raise ValueError
@@ -168,7 +254,7 @@ def summarize(text, line, now):
     for row in reader:
         if None in row or None in row.values() or total.rows >= 2147483647:
             raise ValueError
-        when = datetime.fromisoformat(row['time'])
+        when = _parse_time(row['time'])
         age = (now - when).total_seconds()
         if age < 0 or age > 86408:
             raise ValueError
@@ -176,10 +262,14 @@ def summarize(text, line, now):
             continue
         handed = row['handed_on']
         if isinstance(handed, str):
-            handed = handed.lower() == 'true'
+            handed = {'true': True, 'false': False}[handed]
+        elif type(handed) is not bool:
+            raise ValueError
         error = row['error']
         if isinstance(error, str):
-            error = error.lower() == 'true'
+            error = {'true': True, 'false': False}[error]
+        elif type(error) is not bool:
+            raise ValueError
         if row.get('rejected'):
             continue
         final = not handed
@@ -187,7 +277,15 @@ def summarize(text, line, now):
         cost = Decimal(str(row['cost_usd'])) if row['cost_usd'] not in (None, '') else None
         if cost is not None and (not cost.is_finite() or cost < 0):
             raise ValueError
-        counts = [int(row[k]) if row[k] else None for k in TOKENS]
+        counts = []
+        for k in TOKENS:
+            val = row[k]
+            if val in (None, ''):
+                counts.append(None)
+            elif type(val) is bool:
+                raise ValueError
+            else:
+                counts.append(int(val))
         if any(n is not None and n < 0 for n in counts):
             raise ValueError
         tokens = sum(counts) if None not in counts else None
@@ -216,16 +314,23 @@ def summarize(text, line, now):
                 models=detail, model_count=len(models), trend=trend, **quotas(line))
 
 
-def _jsonl_rows(now):
-    # Read archived and live files directly. A partial final append is ignored.
+def _jsonl_rows(now, prices=None):
+    # Read recent archived and live JSONL files directly. A partial final append is ignored.
     if not LEDGER.is_file():
         raise ValueError('usage ledger missing')
+    if prices is None:
+        prices = _load_prices()
+    cutoff = now.timestamp() - 86400 - 3600
     archive = {}
-    for path in CONFIG.joinpath('usage-archive').glob('usage-*.jsonl*'):
-        match = re.fullmatch(r'usage-(\d{6})\.jsonl(\.gz)?', path.name)
-        if match and (int(match.group(1)) not in archive or not path.name.endswith('.gz')):
-            archive[int(match.group(1))] = path
-    for path in [archive[n] for n in sorted(archive)] + [LEDGER]:
+    archive_dir = CONFIG / 'usage-archive'
+    if archive_dir.is_dir():
+        for path in archive_dir.glob('usage-*.jsonl*'):
+            match = re.fullmatch(r'usage-(\d{6})\.jsonl(\.gz)?', path.name)
+            if match and (int(match.group(1)) not in archive or not path.name.endswith('.gz')):
+                archive[int(match.group(1))] = path
+    paths = [archive[n] for n in sorted(archive) if archive[n].stat().st_mtime >= cutoff]
+    paths.append(LEDGER)
+    for path in paths:
         opener = gzip.open if path.name.endswith('.gz') else open
         with opener(path, 'rb') as stream:
             for raw in stream:
@@ -233,22 +338,24 @@ def _jsonl_rows(now):
                     break
                 try:
                     row = json.loads(raw)
-                    if row.get('source') in {'probe', 'mcp', 'search'}:
+                    if not isinstance(row, dict) or row.get('source') in {'probe', 'mcp', 'search'}:
                         continue
-                    when = datetime.fromisoformat(row['t'].replace('Z', '+00:00'))
+                    when = _parse_time(row['t'])
                     age = (now - when).total_seconds()
-                    if not 0 <= age <= 86400:
+                    if age > 86400 or age < -300:
                         continue
+                    if age < 0:
+                        when = now
                     canceled = row.get('status') == 499 and (
                         row.get('err_type') == 'agent_canceled' or
                         row.get('err') == 'the agent canceled the request')
                     yield {
-                        'time': row['t'], 'model': row.get('model', ''),
+                        'time': when.isoformat(), 'model': row.get('model', ''),
                         'served_model': row.get('served', ''),
-                        'input_tokens': row.get('in'), 'output_tokens': row.get('out'),
-                        'cache_read_tokens': row.get('cache_read', row.get('cr')),
-                        'cache_write_tokens': row.get('cache_write', row.get('cw')),
-                        'cost_usd': row.get('cost_usd', row.get('cost')),
+                        'input_tokens': row.get('in', 0), 'output_tokens': row.get('out', 0),
+                        'cache_read_tokens': row.get('cache_read', row.get('cr', 0)),
+                        'cache_write_tokens': row.get('cache_write', row.get('cw', 0)),
+                        'cost_usd': _estimate_cost(row, when, prices),
                         'error': bool(row.get('error', row.get('err')) or
                                       (isinstance(row.get('status'), int) and row['status'] >= 400)) and not canceled,
                         'handed_on': bool(row.get('handed_on', False)),
@@ -259,14 +366,27 @@ def _jsonl_rows(now):
                     continue
 
 
-def _quota_rows():
+def _agent_label(raw_provider):
+    text = (raw_provider or '').strip().lower()
+    for agent in ALLOWED_AGENTS:
+        if text == agent or text.startswith(agent + '-') or text.startswith(agent + '_'):
+            return agent
+    return 'Account'
+
+
+def _quota_rows(now=None):
     if not QUOTAS.is_file():
         return []
-    data = json.loads(QUOTAS.read_bytes())
+    try:
+        data = json.loads(QUOTAS.read_bytes())
+    except (OSError, ValueError, UnicodeError):
+        return []
     if not isinstance(data, dict):
-        raise ValueError('invalid quota snapshot')
-    result = []
-    for index, value in enumerate(data.values(), 1):
+        return []
+    if now is None:
+        now = datetime.now(timezone.utc)
+    entries = []
+    for key, value in data.items():
         if not isinstance(value, dict):
             continue
         quota = value.get('quota') if isinstance(value.get('quota'), dict) else value
@@ -278,18 +398,37 @@ def _quota_rows():
             used = window.get('used')
             limit = window.get('limit')
             spent = window.get('spent')
-            if not (isinstance(used, (int, float)) and 0 <= used <= 100):
-                used = (100 * spent / limit if isinstance(spent, (int, float)) and
-                        isinstance(limit, (int, float)) and limit > 0 else None)
+            remaining = window.get('remaining')
+            if not (type(used) in (int, float) and 0 <= used <= 100):
+                if type(spent) in (int, float) and type(limit) in (int, float) and limit > 0:
+                    used = 100 * spent / limit
+                elif type(remaining) in (int, float) and 0 <= remaining <= 100:
+                    used = 100 - remaining
+                else:
+                    used = None
             windows.append({'name': name, 'used': used})
-        result.append({'agent': 'Account', 'windows': windows})
-    return result
+        if not windows:
+            continue
+        age = None
+        at = value.get('at') or quota.get('readAt')
+        if isinstance(at, str):
+            try:
+                age = (now - _parse_time(at)).total_seconds()
+            except ValueError:
+                age = None
+        provider = quota.get('provider') or (key.split('|', 1)[0] if isinstance(key, str) else '')
+        entries.append((age, {'agent': _agent_label(provider), 'windows': windows}))
+    recent = [item for age, item in entries if age is not None and age <= 86400]
+    if recent:
+        return recent
+    entries.sort(key=lambda pair: float('inf') if pair[0] is None else pair[0])
+    return [item for _, item in entries[:24]]
 
 
 def collect():
     now = datetime.now(timezone.utc).replace(microsecond=0)
     data = summarize(_jsonl_rows(now), '', now)
-    rows = _quota_rows()
+    rows = _quota_rows(now)
     if rows:
         data.update(subscriptions(rows))
     return encode(data)
