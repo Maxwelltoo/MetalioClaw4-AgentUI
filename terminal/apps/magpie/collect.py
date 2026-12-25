@@ -1,5 +1,6 @@
 """Read the local Magpie ledger and subscription windows. Never forward source rows."""
-from concurrent.futures import ThreadPoolExecutor
+import time
+from itertools import chain
 import csv
 import io
 import json
@@ -15,11 +16,6 @@ from pathlib import Path
 CLI = Path.home() / '.local/bin/magpie'
 TOKENS = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')
 REQUIRED = {'time', 'model', 'cost_usd', 'error', 'handed_on', *TOKENS}
-
-
-def run(args, timeout):
-    return subprocess.check_output([CLI, *args], stdin=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, encoding='utf-8', timeout=timeout)
 
 
 def compact(n):
@@ -149,7 +145,7 @@ def encode(data):
 
 
 def summarize(text, line, now):
-    reader = csv.DictReader(io.StringIO(text), strict=True)
+    reader = csv.DictReader(io.StringIO(text) if isinstance(text, str) else text, strict=True)
     if not REQUIRED.issubset(reader.fieldnames or []):
         raise ValueError
     total, models = Part(), defaultdict(Part)
@@ -200,18 +196,48 @@ def summarize(text, line, now):
                 models=detail, model_count=len(models), trend=trend, **quotas(line))
 
 
-def main():
-    signal.alarm(11)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        accounts = pool.submit(run, ['accounts','--json'], 9)
-        text = run(['usage', '--csv', '--days', '1'], 7)
-        now = datetime.now(timezone.utc).replace(microsecond=0)
-    data = summarize(text, '', now)
+def usage():
+    # Read one CSV record at a time. Reap the producer even on malformed input.
+    with subprocess.Popen([CLI, 'usage', '--csv', '--days', '1'], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8') as proc:
+        try:
+            signal.alarm(7)
+            first = proc.stdout.readline()
+            data = summarize(chain((first,), proc.stdout), '', datetime.now(timezone.utc))
+            if proc.wait():
+                raise ValueError('usage failed')
+            return data
+        finally:
+            signal.alarm(0)
+            if proc.poll() is None:
+                proc.kill()
+
+
+def collect():
+    deadline = time.monotonic() + 10
+    data = usage()
     try:
-        data.update(subscriptions(json.loads(accounts.result())))
+        accounts = subprocess.check_output([CLI, 'accounts', '--json'], stdin=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, timeout=min(9, max(0, deadline-time.monotonic())))
+        data.update(subscriptions(json.loads(accounts)))
     except (OSError, UnicodeError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
         pass
-    sys.stdout.buffer.write(encode(data))
+    return encode(data)
+
+
+def main():
+    if sys.argv[1:] == ['--worker']:
+        sys.stdout.buffer.write(collect())
+        return
+    # All heavy work, including CSV parsing, belongs to a separate user cgroup.
+    # A fixed unit name also prevents overlapping cold loads during an update.
+    # Fail closed if the manager is unavailable. Never retry inside metalio.service.
+    subprocess.run(['/usr/bin/systemd-run', '--user', '--quiet', '--wait', '--pipe', '--collect',
+                    '--unit=metalio-magpie', '-p', 'MemoryMax=128M', '-p', 'RuntimeMaxSec=11',
+                    '-p', 'TimeoutStopSec=1', '-p', 'NoNewPrivileges=yes', '-p', 'LimitCORE=0',
+                    '-p', 'UMask=0077', '--setenv=GOMEMLIMIT=48MiB',
+                    '/usr/bin/python3', '-I', '-B', str(Path(__file__).resolve()), '--worker'],
+                   stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
 if __name__ == '__main__':
