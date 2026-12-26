@@ -201,6 +201,8 @@ void Show(const Request& r) {
     ui.stop = Action(98, r.automatic ? 524 : 252, r.automatic ? "取消" : "拒绝", false);
     if (!r.automatic) ui.allow = Action(370, 252, "允许一次", true);
     ui.due = r.automatic ? 0 : r.deadline;
+    // Tick checks visibility immediately, before the next refresh lays out the modal.
+    lv_obj_update_layout(ui.root);
 }
 
 void Tick(lv_timer_t*) {
