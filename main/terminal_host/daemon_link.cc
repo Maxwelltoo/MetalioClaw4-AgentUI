@@ -28,7 +28,7 @@
 #include "voice_audio.h"
 #include "media_driver.h"
 #include "media_protocol.h"
-#include "media_protocol.h"
+#include "photo_trace.h"
 #include "media_ui.h"
 #include "agent_ui/apps/external_apps/external_magnetic_service.h"
 #include "boards/metalio-claw-4/sc7a20_motion.h"

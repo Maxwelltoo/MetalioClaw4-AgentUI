@@ -136,10 +136,13 @@ bool MediaUpload(const Link& link, const media::Request& request, uint8_t result
 }
 
 void MediaTask(void*) {
+    unsigned delay_ms = 3000;
+    int64_t active_until = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(3000));
+        if (delay_ms) vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        delay_ms = 3000;  // Back off on lock, disconnect or exchange failure.
         const uint32_t generation = revision.load();
-        if (!station || !station->load() || StandbyView::IsScreenOff()) continue;
+        if (!MediaStill(generation)) continue;
         media_stage = "load";
         Link link;
         link.Load();
@@ -165,7 +168,10 @@ void MediaTask(void*) {
         if (!media::Parse(reply, request)) continue;
         media_last_ok = esp_timer_get_time() / 1000000;
         media_stage = "idle";
-        if (!request.kind) continue;
+        if (!request.kind) {
+            if (esp_timer_get_time() < active_until) delay_ms = 1000;
+            continue;
+        }
         media_stage = request.kind == 3 ? "magnetic" : "permission";
         struct MagneticLease {
             ~MagneticLease() {
@@ -182,14 +188,29 @@ void MediaTask(void*) {
             media_stage = "report";
             if (!MediaUpload(link, request, magnetic.valid ? 0 : 4, nullptr, 0, tilt, magnetic, generation))
                 ESP_LOGW("media_health", "sensor report not acknowledged");
+            else if (esp_timer_get_time() < active_until)
+                delay_ms = 1000;
             media_stage = "release";
             continue;
         }
+        const bool photo = request.kind == 1;
+        if (photo) {
+            PhotoTraceReset();
+            PhotoTrace("request");
+        }
+        // A long capture can outlive the NAS freshness window. Refresh once
+        // immediately, then poll faster only during a short burst of activity.
+        const auto refresh = [&] {
+            active_until = esp_timer_get_time() + 30000000;
+            delay_ms = 0;
+        };
         const int permission = AwaitMediaPermission(request.kind, request.seconds);
         if (permission != 0) {
-            MediaUpload(link, request, static_cast<uint8_t>(permission), nullptr, 0, tilt, magnetic, generation);
+            if (MediaUpload(link, request, static_cast<uint8_t>(permission), nullptr, 0, tilt, magnetic, generation))
+                refresh();
             continue;
         }
+        if (photo) PhotoTrace("allowed");
         media_stage = "capture";
         // CaptureStillJpeg invokes the callback synchronously on this single worker.
         static media::Vector photo_tilt{}, photo_magnetic{};
@@ -214,8 +235,12 @@ void MediaTask(void*) {
             magnetic = photo_magnetic;
         }
         if (status == 0 && !request.ValidSize(written)) status = 4;
-        MediaUpload(link, request, static_cast<uint8_t>(status), data, status == 0 ? written : 0,
-                    tilt, magnetic, generation);
+        if (photo && status == 0) PhotoTrace("upload", int(written));
+        if (MediaUpload(link, request, static_cast<uint8_t>(status), data, status == 0 ? written : 0,
+                        tilt, magnetic, generation)) {
+            if (photo && status == 0) PhotoTrace("done");
+            refresh();
+        }
         FinishMediaUi();
         if (data) {
             memset(data, 0, capacity);
