@@ -1,0 +1,181 @@
+// Media polling is kept separate from the normal LAN worker. It owns its
+// connection, a bounded PSRAM media buffer, and no LVGL objects.
+#include "media_driver.h"
+#include "media_protocol.h"
+#include "media_ui.h"
+#include "agent_ui/apps/external_apps/external_magnetic_service.h"
+#include "boards/metalio-claw-4/sc7a20_motion.h"
+#include "metalio_app_api.h"
+#include "esp_heap_caps.h"
+#include "freertos/task.h"
+
+TaskHandle_t media_worker = nullptr;
+std::atomic<bool> media_stopping{false};
+std::atomic<uint32_t> media_generation{0};
+uint8_t media_owner{};
+bool MediaStill(uint32_t generation);
+
+bool MediaCaptureCancelled() {
+    return !MediaStill(media_generation.load(std::memory_order_acquire)) || MediaUiCancelled();
+}
+
+int16_t MediaClamp(int32_t value) {
+    return static_cast<int16_t>(std::max<int32_t>(-32768, std::min<int32_t>(32767, value)));
+}
+
+void MediaSensors(media::Vector& tilt, uint8_t& flags) {
+    flags = MediaAutoFlags() & 3;
+    Sc7a20Sample acceleration{};
+    if (Sc7a20MotionService::GetInstance().ReadAcceleration(&acceleration)) {
+        tilt.valid = true;
+        tilt.x = acceleration.x_mg;
+        tilt.y = acceleration.y_mg;
+        tilt.z = acceleration.z_mg;
+        flags |= 4;
+    }
+    auto* service = MagneticService::Existing();
+    if (service != nullptr && service->Available()) flags |= 8;
+}
+
+bool MediaMagnetic(media::Vector& magnetic) {
+    auto* service = MagneticService::Existing();
+    if (service == nullptr || !service->Available()) return false;
+    metalio_app_magnetic_sample_ex_t sample{};
+    if (service->Read(&media_owner, &sample) != 0 || !sample.valid || sample.overflow) return false;
+    magnetic.valid = true;
+    // Protocol units are 0.1 uT, exactly 100 nT per LSB.
+    magnetic.x = MediaClamp(sample.x_nanotesla / 100);
+    magnetic.y = MediaClamp(sample.y_nanotesla / 100);
+    magnetic.z = MediaClamp(sample.z_nanotesla / 100);
+    return true;
+}
+
+bool MediaStill(uint32_t generation) {
+    return paired.load(std::memory_order_acquire) && station && station->load() &&
+           revision.load() == generation &&
+           !StandbyView::IsScreenOff();
+}
+
+bool MediaUpload(const Link& link, const media::Request& request, uint8_t result,
+                 uint8_t* data, size_t bytes, const media::Vector& tilt,
+                 const media::Vector& magnetic, uint32_t generation) {
+    Connection socket;
+    if (socket.fd < 0 || !MediaStill(generation)) return false;
+    timeval timeout{2, 0};
+    if (setsockopt(socket.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+        setsockopt(socket.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) return false;
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = station->load();
+    if (!local.sin_addr.s_addr || bind(socket.fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) ||
+        connect(socket.fd, reinterpret_cast<const sockaddr*>(&link.host), sizeof(link.host))) return false;
+
+    uint8_t challenge[16], nonce[12], aad[28], request_body[144]{};
+    if (!socket.Transfer(challenge, sizeof(challenge))) return false;
+    esp_fill_random(nonce, sizeof(nonce));
+    memcpy(aad, challenge, 16);
+    memcpy(aad + 16, nonce, 12);
+    request_body[0] = 1;
+    request_body[1] = media::kResultOp;
+    request_body[2] = 255; // Battery is not part of the media contract.
+    request_body[3] = 0;
+    const size_t body_size = media::Result(request_body + 9, request, result,
+                                           static_cast<uint32_t>(bytes), tilt, magnetic);
+    request_body[8] = static_cast<uint8_t>(body_size);
+    size_t encrypted = 0;
+    uint8_t packet[144 + 28]{};
+    if (psa_aead_encrypt(link.key, PSA_ALG_GCM, nonce, sizeof(nonce), challenge, 16,
+                         request_body, sizeof(request_body), packet + 12,
+                         sizeof(packet) - 12, &encrypted) != PSA_SUCCESS || encrypted != 160) return false;
+    memcpy(packet, nonce, 12);
+    if (!socket.Transfer(packet, sizeof(packet), true)) return false;
+
+    if (!result && bytes) {
+        constexpr size_t block = 4096;
+        static EXT_RAM_BSS_ATTR uint8_t encrypted_block[block + 28];
+        for (size_t at = 0, sequence = 0; at < bytes; at += block, ++sequence) {
+            if (!MediaStill(generation) || MediaUiCancelled()) return false;
+            const size_t count = std::min(block, bytes - at);
+            uint8_t block_aad[33];
+            memcpy(block_aad, aad, sizeof(aad));
+            block_aad[28] = 'U';
+            const uint32_t be = htonl(static_cast<uint32_t>(sequence));
+            memcpy(block_aad + 29, &be, sizeof(be));
+            esp_fill_random(encrypted_block, 12);
+            size_t written = 0;
+            if (psa_aead_encrypt(link.key, PSA_ALG_GCM, encrypted_block, 12, block_aad,
+                                 sizeof(block_aad), data + at, count, encrypted_block + 12,
+                                 sizeof(encrypted_block) - 12, &written) != PSA_SUCCESS ||
+                written != count + 16 || !socket.Transfer(encrypted_block, count + 28, true)) return false;
+        }
+    }
+
+    uint8_t receipt[32], plain[4], receipt_aad[33];
+    if (!socket.Transfer(receipt, sizeof(receipt))) return false;
+    memcpy(receipt_aad, aad, sizeof(aad));
+    receipt_aad[28] = 'R';
+    const uint32_t zero = 0;
+    memcpy(receipt_aad + 29, &zero, sizeof(zero));
+    size_t plain_size = 0;
+    return psa_aead_decrypt(link.key, PSA_ALG_GCM, receipt, 12, receipt_aad,
+                            sizeof(receipt_aad), receipt + 12, 20, plain, sizeof(plain),
+                            &plain_size) == PSA_SUCCESS && plain_size == sizeof(plain) &&
+           (plain[0] == 0 && plain[1] == 0 && plain[2] == 0 && plain[3] == 1);
+}
+
+void MediaTask(void*) {
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        const uint32_t generation = revision.load();
+        if (!station || !station->load() || StandbyView::IsScreenOff()) continue;
+        Link link;
+        link.Load();
+        if (!link.configured || !MediaStill(generation)) continue;
+        media::Vector tilt{}, magnetic{};
+        uint8_t flags = 0;
+        MediaSensors(tilt, flags);
+        uint8_t poll_body[media::kPollBytes]{};
+        media::Poll(poll_body, flags, static_cast<uint8_t>(generation), tilt, magnetic.valid);
+        Job poll{};
+        poll.op = media::kPollOp;
+        poll.len = sizeof(poll_body);
+        poll.deadline = esp_timer_get_time() + 4000000;
+        memcpy(poll.message, poll_body, sizeof(poll_body));
+        uint8_t reply[3077]{};
+        if (!Connection().Exchange(link, media::kPollOp, &poll, reply)) continue;
+        media::Request request{};
+        if (!media::Parse(*reinterpret_cast<const uint8_t (*)[144]>(reply), request) || !request.kind) continue;
+        if (request.kind == 3) {
+            if (MediaMagnetic(magnetic)) MediaUpload(link, request, 0, nullptr, 0, tilt, magnetic, generation);
+            else MediaUpload(link, request, 4, nullptr, 0, tilt, magnetic, generation);
+            continue;
+        }
+        const int permission = AwaitMediaPermission(request.kind, request.seconds);
+        if (permission != 0) {
+            MediaUpload(link, request, static_cast<uint8_t>(permission), nullptr, 0, tilt, magnetic, generation);
+            continue;
+        }
+        MediaMagnetic(magnetic);
+        const size_t capacity = request.Capacity();
+        auto* data = static_cast<uint8_t*>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        size_t written = 0;
+        media_generation.store(generation, std::memory_order_release);
+        int status = data ? CaptureMedia(request.kind, request.seconds, data, capacity, &written,
+                                         MediaCaptureCancelled,
+                                         [] { /* UI indicator already painted by Await. */ }) : 4;
+        FinishMediaUi();
+        if (status == 0 && !request.ValidSize(written)) status = 4;
+        MediaUpload(link, request, static_cast<uint8_t>(status), data, status == 0 ? written : 0,
+                    tilt, magnetic, generation);
+        if (data) {
+            memset(data, 0, capacity);
+            heap_caps_free(data);
+        }
+    }
+}
+
+void StartMediaLink() {
+    if (media_worker) return;
+    xTaskCreateWithCaps(MediaTask, "metalio_media", 8192, nullptr, 3, &media_worker,
+                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}

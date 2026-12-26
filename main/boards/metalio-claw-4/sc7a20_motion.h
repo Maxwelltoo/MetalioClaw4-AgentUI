@@ -104,6 +104,7 @@ private:
     std::atomic<int16_t> acceleration_x_mg_{0};
     std::atomic<int16_t> acceleration_y_mg_{0};
     std::atomic<int16_t> acceleration_z_mg_{0};
+    std::atomic<uint32_t> acceleration_ms_{0};
     std::atomic<bool> acceleration_valid_{false};
     bool started_ = false;
     std::atomic<bool> suspended_{false};

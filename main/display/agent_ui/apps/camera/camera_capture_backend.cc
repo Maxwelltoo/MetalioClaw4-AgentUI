@@ -1,4 +1,5 @@
 #include "camera_capture_backend.h"
+#include "camera_image_codec.h"
 
 #include <algorithm>
 #include <atomic>
@@ -7,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -254,6 +256,7 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
     std::atomic<EffectStyle> effect_style{EffectStyle::Original};
     std::atomic<bool> effect_dark_mode{false};
     std::atomic<uint32_t> generation{0};
+    std::atomic<uint32_t> frame_sequence{0};
     std::atomic<int> front_index{0};
     std::atomic<int> pending_index{-1};
     std::atomic<bool> frame_pending{false};
@@ -1332,6 +1335,7 @@ bool CaptureBackend::PrepareBuffers() {
 void CaptureBackend::Start(uint32_t generation) {
     if (impl_ == nullptr || !impl_->PrepareBuffers()) return;
     impl_->generation.store(generation, std::memory_order_release);
+    impl_->frame_sequence.store(0, std::memory_order_release);
     impl_->frozen.store(false, std::memory_order_release);
     impl_->review_pending.store(false, std::memory_order_release);
     impl_->review_source_index.store(-1, std::memory_order_release);
@@ -1459,6 +1463,7 @@ void CaptureBackend::AcknowledgeFrame(uint32_t generation, int buffer_index) {
         }
     }
     impl_->front_index.store(buffer_index, std::memory_order_release);
+    impl_->frame_sequence.fetch_add(1, std::memory_order_acq_rel);
     impl_->pending_index.store(-1, std::memory_order_release);
     impl_->frame_pending.store(false, std::memory_order_release);
 }
@@ -1502,4 +1507,90 @@ std::shared_ptr<const PreviewFrame> CaptureBackend::CopyCurrentFrame(uint32_t ge
     });
 }
 
+uint32_t CaptureBackend::FrameSequence() const {
+    return impl_ == nullptr ? 0 : impl_->frame_sequence.load(std::memory_order_acquire);
+}
+
+bool CaptureBackend::WaitForFrame(uint32_t previous, uint32_t timeout_ms,
+                                  bool (*cancelled)()) const {
+    const int64_t deadline = esp_timer_get_time() + static_cast<int64_t>(timeout_ms) * 1000;
+    while (impl_ != nullptr && esp_timer_get_time() < deadline) {
+        if (cancelled != nullptr && cancelled()) return false;
+        if (impl_->frame_sequence.load(std::memory_order_acquire) != previous) return true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return impl_ != nullptr && impl_->frame_sequence.load(std::memory_order_acquire) != previous;
+}
+
 }  // namespace agent_ui::camera
+
+
+namespace agent_ui::terminal {
+namespace {
+std::mutex camera_mutex;
+std::atomic<uint32_t> camera_generation{100};
+}
+
+bool CaptureStillJpeg(uint8_t* out, std::size_t capacity, std::size_t* written,
+                      bool (*cancelled)(), void (*shutter)()) {
+    if (out == nullptr || written == nullptr || capacity == 0) return false;
+    *written = 0;
+    std::unique_lock lock(camera_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    if (cancelled != nullptr && cancelled()) return false;
+
+    camera::CaptureBackend backend;
+    if (!backend.PrepareBuffers()) return false;
+    const uint32_t generation = camera_generation.fetch_add(1, std::memory_order_relaxed);
+    // There is no LVGL consumer in this synchronous path. Acknowledge each
+    // worker frame here so it becomes the stable front buffer and advances the
+    // frame sequence used by the post-shutter wait.
+    backend.SetEventSink([&backend](const camera::Event& event) {
+        if (event.type == camera::EventType::PreviewFrameReady && event.frame != nullptr)
+            backend.AcknowledgeFrame(event.generation, event.frame->buffer_index);
+    });
+    backend.Start(generation);
+    const int64_t deadline = esp_timer_get_time() + 8000000;
+    std::shared_ptr<const camera::PreviewFrame> frame;
+    while (esp_timer_get_time() < deadline) {
+        if (cancelled != nullptr && cancelled()) {
+            backend.Stop();
+            return false;
+        }
+        frame = backend.CopyCurrentFrame(generation);
+        if (frame != nullptr && frame->data != nullptr && frame->width > 0 && frame->height > 0)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (frame == nullptr || frame->data == nullptr) {
+        backend.Stop();
+        return false;
+    }
+    // CopyCurrentFrame returns a stable RGB565 buffer. Require an acknowledgement
+    // after the shutter callback so the JPEG reflects a frame after the visible
+    // shutter indication, rather than the frame that triggered the callback.
+    const uint32_t before_shutter = backend.FrameSequence();
+    if (shutter != nullptr) shutter();
+    if (!backend.WaitForFrame(before_shutter, 1500, cancelled)) {
+        backend.Stop();
+        return false;
+    }
+    if (cancelled != nullptr && cancelled()) {
+        backend.Stop();
+        return false;
+    }
+    frame = backend.CopyCurrentFrame(generation);
+    std::vector<uint8_t> jpeg;
+    const bool encoded = frame != nullptr && frame->data != nullptr &&
+                         camera::codec::EncodeRgb565(
+                             frame->data, static_cast<std::size_t>(frame->width) * frame->height * 2,
+                             static_cast<uint16_t>(frame->width), static_cast<uint16_t>(frame->height),
+                             82, jpeg);
+    backend.Stop();
+    if (!encoded || jpeg.empty() || jpeg.size() > capacity) return false;
+    std::memcpy(out, jpeg.data(), jpeg.size());
+    *written = jpeg.size();
+    return true;
+}
+
+}  // namespace agent_ui::terminal

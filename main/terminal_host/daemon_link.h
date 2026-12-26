@@ -15,6 +15,7 @@ struct NoticeState {
 };
 LinkHealth ReadHealth();
 NoticeState ReadNotices();
+void InvalidateMediaSession();
 void StartLink(const std::atomic<uint32_t>* station_ip);
 void SetActionAppId(const char* app_id);
 bool ConfigureLink(const uint8_t* config);

@@ -23,6 +23,12 @@
 #include <vector>
 #include <string>
 #include "voice_audio.h"
+#include "media_driver.h"
+#include "media_protocol.h"
+#include "media_ui.h"
+#include "agent_ui/apps/external_apps/external_magnetic_service.h"
+#include "boards/metalio-claw-4/sc7a20_motion.h"
+#include "metalio_app_api.h"
 
 namespace agent_ui::terminal {
 namespace {
@@ -67,6 +73,7 @@ void Clear(uint8_t* p, size_t size) {
 }
 struct Link {
     mbedtls_svc_key_id_t key{};
+    ~Link() { if (configured) psa_destroy_key(key); }
     sockaddr_in host{};
     bool configured = false;
     void Load() {
@@ -155,6 +162,7 @@ struct Connection {
     }
 };
 #include "voice_link.inc"
+#include "media_link.inc"
 NoticeState ParseNotices(const uint8_t* data) {
     const size_t bytes = data[3] * 256u + data[4];
     cJSON* root = terminal_parse_object(reinterpret_cast<const char*>(data + 5), bytes);
@@ -377,9 +385,14 @@ void SetActionAppId(const char* app_id) {
     memset(action_app_id,0,sizeof(action_app_id));
     if (app_id && strlen(app_id)<sizeof(action_app_id)) strcpy(action_app_id,app_id);
 }
+void InvalidateMediaSession() {
+    revision.fetch_add(1, std::memory_order_acq_rel);
+    paired.store(false, std::memory_order_release);
+}
 void StartLink(const std::atomic<uint32_t>* ip) {
     station = ip;
     xTaskCreateWithCaps(Run, "metalio_link", 8192, nullptr, 3, &worker, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    StartMediaLink();
 }
 bool ConfigureLink(const uint8_t* config) {
     if (config && !(config[0] == 10 || (config[0] == 192 && config[1] == 168) ||

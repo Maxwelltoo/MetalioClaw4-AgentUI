@@ -72,7 +72,6 @@ void SpeechTask(void*) {
         if (link.configured && !v->header.cancelled && station->load()) {
             v->ok=Connection().Exchange(link,v->header.op,&v->header,nullptr,v);
         }
-        if (link.configured) psa_destroy_key(link.key);
         v->done.store(true);
     }
 }

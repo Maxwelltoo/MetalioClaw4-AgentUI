@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <ctime>
 #include "terminal_host/daemon_link.h"
+#include "terminal_host/media_ui.h"
 
 namespace agent_ui {
 class AppDrawer {
@@ -19,6 +20,7 @@ class AppDrawer {
     int focused_ = -1;
     bool active_ = false;
     bool info_ = false;
+    bool settings_ = false;
     lv_obj_t* status_ = nullptr;
     lv_obj_t* notice_ = nullptr;
     uint32_t tick_ = 0;
@@ -129,8 +131,9 @@ class AppDrawer {
     }
 public:
     bool Navigate(lv_obj_t* parent,int id) {
-        if (id!=8 && !(info_ && id==9)) return false;
+        if (id!=8 && id!=10 && !((info_ || settings_) && id==9)) return false;
         info_=id==8;
+        settings_=id==10;
         Show(parent);
         return true;
     }
@@ -143,7 +146,7 @@ public:
     bool Changed() const { return revision_!=catalog::Revision(); }
     int Take() { int id=selection_; selection_=-1; return id; }
     void Hide() { if (page_) lv_obj_delete(page_); page_=nullptr; }
-    void Reset() { info_=false; status_=nullptr; notice_=nullptr; page_=nullptr; selection_=-1; active_=false; }
+    void Reset() { info_=settings_=false; status_=nullptr; notice_=nullptr; page_=nullptr; selection_=-1; active_=false; }
     void Show(lv_obj_t* parent,bool failed=false) {
         Hide();
         status_=nullptr;
@@ -154,6 +157,11 @@ public:
         page_=lv_obj_create(parent);
         StyleRoot(page_);
         const auto& c=Theme::Get().colors();
+        if (settings_) {
+            terminal::DrawMediaSettings(page_);
+            Button(9,34,612,84,84,FONT_AWESOME_ARROW_LEFT);
+            return;
+        }
         if (info_) {
             Label(page_,72,652,"应用信息",c.text,fonts::MediumBold(),false);
             status_=Label(page_,119,660,"",c.muted,fonts::Small(),false);
@@ -174,7 +182,10 @@ public:
         }
         if (!n) Label(page_,235,720,"还没有安装应用",c.muted,fonts::Medium());
         Button(9,34,612,84,84,FONT_AWESOME_ARROW_LEFT);
-        if (!info_) Button(8,132,612,554,84,"应用信息");
+        if (!info_) {
+            Button(8,132,612,270,84,"应用信息");
+            Button(10,416,612,270,84,"应用配置");
+        }
     }
     void Focus(int slot) { focused_=slot; }
 };

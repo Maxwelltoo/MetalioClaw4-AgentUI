@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from actions import ActionError, ActionRegistry, strict_object
+import capture
 
 PORT = 18793
 CLOCK = 9  # Optional short LAN operation. No changes to v1 heartbeat, RPC or voice.
@@ -27,7 +28,7 @@ TAIPEI_MINUTES = 8 * 60  # Device wall time, independent of NAS process timezone
 OK, UNAVAILABLE, DENIED, EMPTY, BUSY = range(5)
 STATUS = ('ok', 'unavailable', 'denied', 'empty', 'busy')
 FIELDS = ('cpu', 'memory', 'vol1', 'vol2', 'hours', 'running', 'total', 'unhealthy', 'failed', 'jobs')
-OPS = ('status', 'device.info', 'battery.read', 'session.recv', 'session.send')
+OPS = ('status', 'device.info', 'battery.read', 'session.recv', 'session.send', 'tilt.read', *capture.DEVICE_REQUESTS)
 QUEUE_LIMIT = 16
 CONFIG = Path.home() / '.config/metalio'
 
@@ -93,7 +94,8 @@ def read_exact(conn, size, deadline):
 
 
 class Service:
-    def __init__(self, key, sampler=collect):
+    def __init__(self, key, sampler=collect, *, media=None):
+        self.capture = capture.Broker(media)
         self.cipher = AESGCM(key)
         self.lock = threading.Lock()
         self.sampler = sampler
@@ -163,8 +165,10 @@ class Service:
     def device(self, request):
         version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
         payload = request[9:9+size]
-        if (version != 1 or (op > 6 and op not in (CLOCK, 10)) or (level > 100 and level != 255) or charging > 1 or
-                size > 128 or any(request[9+size:]) or (op not in (3,5,6,10) and size)):
+        if (version != 1 or (op > 6 and op not in (CLOCK, 10, capture.POLL)) or (level > 100 and level != 255) or charging > 1 or
+                size > 128 or any(request[9+size:]) or (op not in (3,5,6,10,capture.POLL) and size)):
+            return DENIED, b''
+        if op == capture.POLL and (size != capture.POLL_BODY.size or payload[0] & ~15):
             return DENIED, b''
         panel = None
         if op == 5:
@@ -210,6 +214,9 @@ class Service:
                 self.inbox.append(payload)
             if op == 4:
                 return (OK, self.outbox.popleft()) if self.outbox else (EMPTY, b'')
+        if op == capture.POLL:
+            job = self.capture.poll(payload)
+            return (OK if job else EMPTY), job
         if op == 10:
             return self.action(payload)
         if op == 6:
@@ -243,6 +250,8 @@ class Service:
         packet = read_exact(conn, 172, time.monotonic() + 3)
         nonce = packet[:12]
         request = self.cipher.decrypt(nonce, packet[12:], challenge)
+        if request[1] == capture.UPLOAD:
+            return self.capture.upload(conn, self.cipher, request, challenge + nonce, read_exact)
         if request[1] in (7,8):
             from voice_wire import handle
             return handle(conn,self.cipher,request,challenge+nonce,read_exact)
@@ -253,12 +262,26 @@ class Service:
             response = (bytes((1, request[1], status, len(payload))) + payload).ljust(144, b'\x00')
         reply_nonce = secrets.token_bytes(12)
         conn.settimeout(2)
-        conn.sendall(reply_nonce + self.cipher.encrypt(reply_nonce, response, challenge + nonce))
+        try:
+            conn.sendall(reply_nonce + self.cipher.encrypt(reply_nonce, response, challenge + nonce))
+        except OSError:
+            if request[1] == capture.POLL and payload:
+                self.capture.dispatch_failed(payload)
+            raise
 
-    def command(self, cmd):
+    def command(self, cmd, peer=None):
         op = cmd.get('op')
         if op not in OPS or cmd.get('session', 'default') != 'default':
             return {'status': 'denied'}
+        if op in capture.DEVICE_REQUESTS or op == 'tilt.read':
+            allowed = {'op', 'session'}
+            if op == 'audio.record':
+                allowed.add('seconds')
+            if set(cmd) - allowed:
+                return {'status': 'denied'}
+            if op == 'tilt.read':
+                return self.capture.read_tilt()
+            return self.capture.request(op, cmd.get('seconds', 5 if op == 'audio.record' else 0), peer)
         with self.lock:
             age = None if self.seen is None else int(time.monotonic() - self.seen)
             result = {'status': 'ok', 'session': 'default'}
@@ -276,7 +299,7 @@ class Service:
             else:
                 result.update(age_s=age, online=age is not None and age < 45)
                 if op == 'status':
-                    result.update(inbox=len(self.inbox), outbox=len(self.outbox))
+                    result.update(inbox=len(self.inbox), outbox=len(self.outbox), **self.capture.policy())
                 elif op == 'device.info':
                     result.update(width=self.width, height=self.height)
                 else:
@@ -304,9 +327,14 @@ class Service:
         if cmd.get('op')=='collector' and self.releases is not None:
             reply = self.releases.control(cmd,conn,read_exact)
         else:
-            reply = self.command(cmd)
-        conn.settimeout(2)
-        conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b'\n')
+            reply = self.command(cmd, conn)
+        try:
+            conn.settimeout(2)
+            conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b'\n')
+        except OSError:
+            if cmd.get('op') in capture.DEVICE_REQUESTS:
+                capture.discard(reply)
+            raise
 
 
 def listen(listener, handler, limit):
@@ -332,7 +360,9 @@ def listen(listener, handler, limit):
 def serve():
     os.umask(0o077)
     address, key = configuration()
-    service = Service(key)
+    path = socket_path()
+    media = capture.MediaFiles(path.parent / 'captures')
+    service = Service(key, media=media)
     base = Path(__file__).resolve().parent
     sys.path.insert(0, str(base))
     from sources import registry
@@ -355,7 +385,6 @@ def serve():
         if reader.query:
             reader.query.env = reader.env
     service.releases = Releases(service.sources, base/'collectors', CONFIG, home)
-    path = socket_path()
     with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as local:
         tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         tcp.bind((address, PORT))
@@ -367,6 +396,7 @@ def serve():
         local.bind(str(path))
         path.chmod(0o600)
         local.listen(4)
+        threading.Thread(target=media.maintain, daemon=True).start()
         threading.Thread(target=listen, args=(local, service.unix, 4), daemon=True).start()
         listen(tcp, service.tcp, 8)
 
@@ -379,20 +409,26 @@ def main():
     parser.add_argument('op', choices=('serve', 'cards') + OPS, help='use cards --help for A2UI commands')
     parser.add_argument('text', nargs='?', help='session.send only, default reads one line from stdin')
     parser.add_argument('--session', choices=['default'], default='default')
+    parser.add_argument('--seconds', type=int, choices=range(1, 16), metavar='1..15',
+                        help='audio.record duration in seconds (default 5)')
     args = parser.parse_args()
+    if args.seconds is not None and args.op != 'audio.record':
+        parser.error('--seconds requires audio.record')
     if args.op != 'session.send' and args.text is not None:
         parser.error('unexpected argument')
     if args.op == 'serve':
         serve()
         return
     cmd = {'op': args.op, 'session': args.session}
+    if args.op == 'audio.record':
+        cmd['seconds'] = args.seconds if args.seconds is not None else 5
     if args.op == 'session.send':
         text = args.text if args.text is not None else sys.stdin.readline(130).rstrip('\n')
         if not valid_text(text.encode()):
             parser.error('expected 1-128 UTF-8 bytes without NUL')
         cmd['text'] = text
     with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(4)
+        client.settimeout(capture.CLIENT_TIMEOUT if args.op in capture.DEVICE_REQUESTS else 4)
         client.connect(str(socket_path()))
         client.sendall(json.dumps(cmd, ensure_ascii=False).encode() + b'\n')
         result = json.loads(client.makefile('rb').readline(2048))

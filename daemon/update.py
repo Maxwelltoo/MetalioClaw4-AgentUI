@@ -65,7 +65,7 @@ print('active, prior release retained:',backup.name)
 
 
 def bundle(*, include_home=True):
-    files = {name:(ROOT/'daemon'/name).read_bytes() for name in ('metalio.py','card_catalog.py','card_store.py','card_cli.py','app_deploy.py','collector_releases.py','actions.py','home_actions.py','sources.py','queries.py','acp_client.py','inbox.py','conversation.py','agent_catalog.py','hardware_mcp.py','voice_wire.py','speech.py')}
+    files = {name:(ROOT/'daemon'/name).read_bytes() for name in ('metalio.py','card_catalog.py','card_store.py','card_cli.py','app_deploy.py','collector_releases.py','actions.py','home_actions.py','sources.py','queries.py','acp_client.py','inbox.py','conversation.py','agent_catalog.py','hardware_mcp.py','capture.py','orientation.py','voice_wire.py','speech.py')}
     files['collect.py'] = (APPS/'nas-monitor/collect.py').read_bytes()
     apps = ('today','health','magpie','cards','nas-monitor')
     if include_home:

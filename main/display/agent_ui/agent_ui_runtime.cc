@@ -1,4 +1,7 @@
 #include "agent_ui_runtime.h"
+#ifdef METALIO_DEV_SERVER
+#include "terminal_host/media_ui.h"
+#endif
 #include "agent_ui/apps/terminal/terminal_view.h"
 
 #include <algorithm>
@@ -110,6 +113,9 @@ void Runtime::Initialize() {
     StatusBar::Get().SetAgentState(home_module_.state().agent_state);
     StatusBar::Get().SetVisible(false);
     Keyboard::Get().Initialize();
+#ifdef METALIO_DEV_SERVER
+    terminal::InitMediaUi();
+#endif
 }
 
 void Runtime::OnBoardReady(Board& board) {

@@ -222,9 +222,12 @@ bool Sc7a20MotionService::ReadAcceleration(Sc7a20Sample* sample) const {
         sample->x_mg = acceleration_x_mg_.load(std::memory_order_relaxed);
         sample->y_mg = acceleration_y_mg_.load(std::memory_order_relaxed);
         sample->z_mg = acceleration_z_mg_.load(std::memory_order_relaxed);
+        const uint32_t stamp = acceleration_ms_.load(std::memory_order_relaxed);
         const uint32_t after =
             acceleration_sequence_.load(std::memory_order_acquire);
-        if (before == after && (after & 1U) == 0U) return true;
+        if (before == after && (after & 1U) == 0U) {
+            return !suspended_.load() && acceleration_valid_.load() && NowMs() - stamp <= 150;
+        }
     }
     return false;
 }
@@ -400,6 +403,7 @@ void Sc7a20MotionService::PublishAcceleration(const Sc7a20Sample& sample) {
     acceleration_x_mg_.store(sample.x_mg, std::memory_order_relaxed);
     acceleration_y_mg_.store(sample.y_mg, std::memory_order_relaxed);
     acceleration_z_mg_.store(sample.z_mg, std::memory_order_relaxed);
+    acceleration_ms_.store(NowMs(), std::memory_order_relaxed);
     acceleration_sequence_.fetch_add(1, std::memory_order_release);
     acceleration_valid_.store(true, std::memory_order_release);
 }

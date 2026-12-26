@@ -29,6 +29,8 @@ public:
 
     std::shared_ptr<const PreviewFrame> CurrentFrame(uint32_t generation) const;
     std::shared_ptr<const PreviewFrame> CopyCurrentFrame(uint32_t generation) const;
+    uint32_t FrameSequence() const;
+    bool WaitForFrame(uint32_t previous, uint32_t timeout_ms, bool (*cancelled)()) const;
 
 private:
     struct Impl;
@@ -36,3 +38,10 @@ private:
 };
 
 }  // namespace agent_ui::camera
+
+namespace agent_ui::terminal {
+// Synchronous one-shot JPEG bridge for the daemon media worker. The camera
+// implementation owns the capture buffers; callers own `out`.
+bool CaptureStillJpeg(uint8_t* out, std::size_t capacity, std::size_t* written,
+                      bool (*cancelled)(), void (*shutter)());
+}  // namespace agent_ui::terminal

@@ -13,10 +13,17 @@ async def verify(runtime,offline):
     async with stdio_client(spec) as (r,w),ClientSession(r,w) as session:
         init=await session.initialize()
         tools=(await session.list_tools()).tools
-        assert {t.name for t in tools}=={'device_status','device_info','battery_read'}
+        media = {'camera_capture', 'audio_record'}
+        assert {t.name for t in tools} == media | {'device_status','device_info','battery_read','tilt_read','magnetic_read'}
         print(init.protocolVersion,'offline' if offline else 'live')
         for t in tools:
-            assert t.annotations.readOnlyHint and not t.annotations.destructiveHint
+            assert not t.annotations.destructiveHint
+            if t.name in media:
+                assert not t.annotations.readOnlyHint and not t.annotations.idempotentHint
+                continue  # This diagnostic must never trigger capture.
+            assert t.annotations.readOnlyHint
+            if t.name in ('magnetic_read', 'tilt_read'):
+                continue  # Optional hardware, on-demand reads tested with synthetic data.
             result=await session.call_tool(t.name,{})
             assert not result.isError
             data=result.structuredContent

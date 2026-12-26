@@ -52,6 +52,7 @@ void NetworkEvent(void*, esp_event_base_t base, int32_t id, void* data) {
     } else if ((base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) ||
                (base == WIFI_EVENT && (id == WIFI_EVENT_STA_DISCONNECTED || id == WIFI_EVENT_STA_STOP))) {
         station_ip.store(0);
+        InvalidateMediaSession();
     }
 }
 

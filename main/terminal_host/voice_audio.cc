@@ -16,6 +16,12 @@ struct Session {
     uint32_t epoch = 0;
     uint32_t detector_epoch = 0;
     bool hit = false;
+    // A one-shot host capture may temporarily take the input route while the
+    // wake switch remains enabled. Restore Armed after finish/cancel; the
+    // normal UI path disables Armed before calling VoiceRecord, so it keeps
+    // the existing behavior.
+    bool resume_armed = false;
+    size_t target_samples = 0;
     int64_t deadline = 0;
     std::vector<int16_t> pcm;
 } session;
@@ -84,7 +90,9 @@ bool InputStep(AudioCodec* codec, WakeWord* detector) {
             if (now <= session.deadline) {
                 for (size_t i = 0; i < n; ++i) session.pcm.push_back(frame[i * stride]);
             }
-            if (now >= session.deadline || session.pcm.size() == kLimit) session.mode = Mode::Ready;
+            if ((session.target_samples && session.pcm.size() >= session.target_samples) ||
+                (!session.target_samples && (now >= session.deadline || session.pcm.size() == kLimit)))
+                session.mode = Mode::Ready;
             return true;
         }
     }
@@ -106,29 +114,48 @@ void VoiceInitialize(AudioService& service) {
     service.ConfigureLocalInput(InputStep, Detected);
 }
 
-bool VoiceRecord() {
+bool VoiceRecord(std::size_t target_samples) {
     if (!Available() || !audio->IsIdle() || !audio->LocalInputAvailable()) return false;
+    if (target_samples > kLimit) return false;
     if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < kLimit * sizeof(int16_t)) return false;
     std::vector<int16_t> reserved;
     reserved.reserve(kLimit);
     std::lock_guard lock(session.mutex);
     if (!Available() || session.mode == Mode::Recording || session.mode == Mode::Ready) return false;
+    session.resume_armed = session.mode == Mode::Armed;
+    session.target_samples = target_samples;
     session.pcm.swap(reserved);
     ++session.epoch;
     session.hit = false;
     session.mode = Mode::Recording;
-    session.deadline = esp_timer_get_time() + 15000000;
+    const int64_t capture_us = target_samples
+        ? static_cast<int64_t>((target_samples * 1000000ull + 15999) / 16000)
+        : 15000000;
+    // Allow the stale DMA ring to drain before declaring a bounded capture
+    // ready; the normal foreground path keeps its historical 15s deadline.
+    session.deadline = esp_timer_get_time() + capture_us + (target_samples ? 500000 : 0);
     audio->SignalLocalInput();
     return true;
+}
+
+bool VoiceReady() {
+    std::lock_guard lock(session.mutex);
+    return session.mode == Mode::Ready && Available();
 }
 
 bool VoiceFinish(std::vector<int16_t>& out) {
     out.clear();
     std::lock_guard lock(session.mutex);
     if (!Available() || (session.mode != Mode::Recording && session.mode != Mode::Ready)) return false;
-    session.mode = Mode::Idle;
+    const bool resume_armed = session.resume_armed;
+    session.target_samples = 0;
+    session.mode = resume_armed ? Mode::Armed : Mode::Idle;
     ++session.epoch;
     out.swap(session.pcm);
+    // Preserve the one-shot restoration marker if the capture completed with
+    // no samples. The caller may then report failure and call VoiceCancel(true)
+    // without accidentally disabling a wake switch that was armed before it.
+    session.resume_armed = out.empty() ? resume_armed : false;
     audio->SignalLocalInput();
     return !out.empty();
 }
@@ -153,13 +180,18 @@ bool VoiceTriggered() {
     return hit && Available();
 }
 
-void VoiceCancel() {
+void VoiceCancel(bool restore_armed) {
     if (!audio) return;
     std::vector<int16_t> discarded;
     {
         std::lock_guard lock(session.mutex);
         ++session.epoch;
-        session.mode = Mode::Idle;
+        // Application exit/standby uses the default false. A one-shot media
+        // capture passes true so a previously armed wake switch is restored.
+        const bool rearm = restore_armed && session.resume_armed;
+        session.resume_armed = false;
+        session.target_samples = 0;
+        session.mode = rearm ? Mode::Armed : Mode::Idle;
         session.hit = false;
         session.pcm.swap(discarded);
         audio->CancelLocalPlayback();

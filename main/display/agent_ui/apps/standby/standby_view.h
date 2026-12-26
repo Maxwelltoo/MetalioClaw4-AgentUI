@@ -19,6 +19,7 @@ public:
     // LVGL owner only. True if a new press at the thumb center hits the thumb.
     static bool SliderHitTest();
     static bool IsActive();
+    static uint32_t LockGeneration();
     static bool IsScreenOff();
     static uint32_t ScreenOffGeneration();
 };

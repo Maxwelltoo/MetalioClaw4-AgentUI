@@ -1,0 +1,22 @@
+#pragma once
+
+#include <cstdint>
+#include "lvgl.h"
+
+namespace agent_ui::terminal {
+
+// LVGL owner only. Initialize once with a mounted display.
+void InitMediaUi();
+void DrawMediaSettings(lv_obj_t* page);
+
+// Persisted device preferences. Bit 0: photos, bit 1: microphone.
+uint8_t MediaAutoFlags();
+
+// One worker owns the transaction. kind = 1 (photo) or 2 (recording).
+// Returns 0 after the live indicator is painted, 1 denied, 2 cancelled,
+// 3 busy, 4 unavailable, 5 timed out. Poll throughout capture and upload.
+int AwaitMediaPermission(uint8_t kind, uint8_t seconds);
+bool MediaUiCancelled();
+void FinishMediaUi();
+
+}  // namespace agent_ui::terminal

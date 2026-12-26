@@ -64,7 +64,7 @@ metalio session.send '收到'
 metalio session.send  # 从标准输入读一行，避免把正文放入进程参数
 ```
 
-输出为单行 JSON。`status` 含 `online`、`age_s`、`inbox`、`outbox`。45 秒没有有效请求即离线。`device.info` 返回 `width`、`height`，`battery.read` 返回 `level`、`charging`。离线读取会标为 `unavailable`，数据可能是最后一次上报。`session.recv` 取出设备消息，空队列返回 `empty`。`session.send` 排队等待设备轮询。默认 `--session default`。`ok` 和 `empty` 退出码为 0，其他状态非零。内容仅驻留内存，两个 FIFO 各 16 条，每条 1 至 128 UTF-8 字节且不含 NUL。重启会清空。取出即消费，无送达确认，断线时消息可能丢失，发送重试可能重复。
+输出为单行 JSON。`status` 含 `online`、`age_s`、`inbox`、`outbox`。45 秒没有有效请求即离线。`device.info` 返回 `width`、`height`，`battery.read` 返回 `level`、`charging`。离线读取会标为 `unavailable`，数据可能是最后一次上报。`session.recv` 取出设备消息，空队列返回 `empty`。`session.send` 排队等待设备轮询。`tilt.read` 返回最近的传感器轴重力估计，`magnetic.read` 返回未校准的 QMC6309 传感器轴读数（0.1 µT，无法得到航向）。默认 `--session default`。`ok` 和 `empty` 退出码为 0，其他状态非零。内容仅驻留内存，两个 FIFO 各 16 条，每条 1 至 128 UTF-8 字节且不含 NUL。重启会清空。取出即消费，无送达确认，断线时消息可能丢失，发送重试可能重复。
 
 Unix socket 位于 `$XDG_RUNTIME_DIR/metalio/control.sock`，未设置环境变量时使用 `/run/user/$UID/metalio/control.sock`。目录 0700、socket 0600，服务用 `SO_PEERCRED` 校验 UID。每次连接接受一行不超过 1024 字节的 JSON，字段 `op`、可选 `session` 和发送用 `text`。
 
@@ -81,6 +81,10 @@ Unix socket 位于 `$XDG_RUNTIME_DIR/metalio/control.sock`，未设置环境变�
 | 2 | 空 | Linux CLOCK_BOOTTIME 秒数 BE32 |
 | 3 | 短文本 | 空 |
 | 4 | 空 | CLI 排队的短文本 |
+| 11 | `flags u8, session u8, x/y/z int16`（mg，大端） | 空或票据、kind、秒数 |
+| 12 | 票据、kind、结果、大小、倾角与三轴；成功磁场可附三轴 | 4 字节确认值 |
+
+操作码 11 由解锁设备主动轮询。flags bit0/bit1 分别声明相机/录音允许自动执行，bit2 表示倾角有效，bit3 表示磁力计可用；session 在锁屏、重配对或断网后更换，服务端会丢弃跨 session 的排队任务。kind 1 是拍照、kind 2 是录音、kind 3 是按需磁场读取。拍照和录音需要设备按策略确认，服务端不替代确认；磁场读取不弹窗。服务端最多等待派发 8 秒，派发后最多 45 秒。成功介质写入私有临时目录，自动清理；失败、取消、过期或设备断开不补采。
 
 仅操作码 1 触发采集。成功缓存 10 秒，故障退避 2 秒，并发采集返回 busy，首次请求最长等待采集约 9 秒。客户端建议读取超时至少 12 秒。最多 8 个 TCP 和 4 个本地并发请求，超限断开。设备无法指定命令、文件或采集参数。
 

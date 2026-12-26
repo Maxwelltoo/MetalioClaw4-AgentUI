@@ -69,6 +69,7 @@ struct State {
 
 State s_ui;
 std::atomic<bool> s_active_snapshot{false};
+std::atomic<uint32_t> s_lock_generation{0};
 std::atomic<bool> s_screen_off_snapshot{false};
 std::atomic<uint32_t> s_screen_off_generation{0};
 
@@ -548,6 +549,7 @@ void StandbyView::Show(bool screen_off_immediately) {
     s_ui.active = true;
     s_ui.black = false;
     s_active_snapshot.store(true, std::memory_order_release);
+    s_lock_generation.fetch_add(1, std::memory_order_release);
     s_screen_off_snapshot.store(false, std::memory_order_release);
     s_ui.dragging = false;
     s_ui.black_overlay = nullptr;
@@ -629,6 +631,10 @@ void StandbyView::CompletePeripheralWake(bool ready) {
 void StandbyView::WakeScreen() {
     if (!s_ui.active || !s_ui.black) return;
     WakeLockScreen();
+}
+
+uint32_t StandbyView::LockGeneration() {
+    return s_lock_generation.load(std::memory_order_acquire);
 }
 
 bool StandbyView::IsActive() {
