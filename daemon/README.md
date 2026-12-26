@@ -92,6 +92,8 @@ Unix socket 位于 `$XDG_RUNTIME_DIR/metalio/control.sock`，未设置环境变�
 
 `tilt.read` 保留原始 `x_mg/y_mg/z_mg`。有配置时 `corrected_mg` 按右、上、屏幕向外排列，先减偏置再乘增益。`screen_inclination_deg` 从朝上 0° 到竖直 90°、朝下 180°。`pitch_deg` 和 `roll_deg` 沿用 atan2(-x,hypot(y,z))、atan2(y,z)，后者在接近奇异姿态时为空。`tilt_quality` 的 `single_sample` 表示缺少近期参照，`consistent`、`changed` 按同会话 10 秒内参考向量差是否超过 100 mg 区分，不能证明曝光时静止。模长偏离 1 g 超过 90 mg 时 `acceleration_suspect` 不给角度，超出 700–1300 mg 时不提供倾角样本。
 
+安装的 `metalio` 使用 `/usr/bin/python3 -I`，忽略 Python 环境变量和用户包目录，依赖系统安装的 cryptography。CLI 和 MCP 使用快门时的加速度为照片转正，返回 `rotation_applied_deg`（顺时针 0、90、180、270）和 `rotation_status`（upright、rotated、uncertain、fallback）。侧立时宽高互换。接近平放、对角线或读数异常时保留原图。旋转使用 `/usr/bin/ffmpeg` 重新编码，失败或超过 512 KiB 保留原图。两种客户端都返回处理后的文件大小，MCP 内嵌照片与文件一致。直接调用 Unix socket 保留原始照片。
+
 `camera.capture` 和 `magnetic.read` 的 `orientation` 使用设备随结果发来的快照。缺磁场仍可返回倾角，缺加速度不回填旧姿态。`accel_calibrated` 仅表示六面校正，整体 `calibrated` 仍为 false。`magnetic_strength_uT` 保留原始模长，`debiased_strength_uT` 仅用于干扰检查，偏离参考值超过 20% 标记 `field_anomaly`。无异常也不能验证磁北，航向和偏航均为空。屏幕姿态不能直接解释为相机光轴。
 
 仅操作码 1 触发采集。成功缓存 10 秒，故障退避 2 秒，并发采集返回 busy，首次请求最长等待采集约 9 秒。客户端建议读取超时至少 12 秒。最多 8 个 TCP 和 4 个本地并发请求，超限断开。设备无法指定命令、文件或采集参数。

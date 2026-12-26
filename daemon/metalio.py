@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """Single-device LAN service and same-user CLI. Python 3.11+."""
 import argparse
 import collections
@@ -434,6 +434,8 @@ def main():
         client.connect(str(socket_path()))
         client.sendall(json.dumps(cmd, ensure_ascii=False).encode() + b'\n')
         result = json.loads(client.makefile('rb').readline(2048))
+    if args.op == 'camera.capture':
+        capture.upright_photo(result, socket_path().parent / 'captures')
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result['status'] in ('ok', 'empty') else 1
 

@@ -8,6 +8,8 @@ import secrets
 import select
 import stat
 import struct
+import subprocess
+import tempfile
 import threading
 import time
 import wave
@@ -28,6 +30,78 @@ CLIENT_TIMEOUT = QUEUE + EXECUTION + 3
 MAX_JPEG = 524288
 MAX_FILES, TTL = 8, 600
 MEDIA_NAME = re.compile(r'[0-9a-f]{32}\.(jpg|wav)')
+
+
+def photo_rotation(sample):
+    """Clockwise pixel rotation. Screen right is +X, top is +Y."""
+    if not isinstance(sample, dict) or sample.get('tilt_quality') not in ('consistent', 'single_sample', 'changed'):
+        return None
+    axes = sample.get('corrected_mg', [sample.get(k) for k in ('x_mg', 'y_mg', 'z_mg')])
+    if not isinstance(axes, (tuple, list)) or len(axes) != 3 or not all(
+            isinstance(v, (int, float)) and -1100 <= v <= 1100 for v in axes):
+        return None
+    x, y, _ = axes
+    # Near flat or within a few degrees of the diagonal, keep the original.
+    if max(abs(x), abs(y)) < 400 or abs(abs(x) - abs(y)) < 100:
+        return None
+    if abs(y) > abs(x):
+        return 0 if y > 0 else 180
+    return 270 if x > 0 else 90
+
+
+def read_photo(path, directory):
+    path = Path(path)
+    if (path.parent != directory.absolute() or path.suffix != '.jpg'
+            or not MEDIA_NAME.fullmatch(path.name)):
+        raise ValueError('unexpected media path')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or info.st_nlink != 1 or not 5 <= info.st_size <= MAX_JPEG):
+            raise ValueError('unsafe media file')
+        data = stream.read(MAX_JPEG + 1)
+        if len(data) != info.st_size:
+            raise ValueError('changed media file')
+        return data
+
+
+def upright_photo(reply, directory):
+    """Finalize a fresh camera result once before exposing its path or bytes."""
+    if reply.get('status') != 'ok' or 'rotation_applied_deg' in reply:
+        return
+    angle = photo_rotation(reply.get('tilt'))
+    reply['rotation_applied_deg'] = 0
+    if angle is None:
+        reply['rotation_status'] = 'uncertain'
+        return
+    if not angle:
+        reply['rotation_status'] = 'upright'
+        return
+    filters = {90: 'transpose=clock', 180: 'hflip,vflip', 270: 'transpose=cclock'}
+    reply['rotation_status'] = 'fallback'
+    try:
+        path = Path(reply['path'])
+        data = read_photo(path, directory)
+        result = subprocess.run([
+            '/usr/bin/ffmpeg', '-v', 'error', '-nostdin', '-threads', '1', '-filter_threads', '1',
+            '-max_pixels', '921600', '-f', 'mjpeg', '-noautorotate', '-i', 'pipe:0',
+            '-frames:v', '1', '-vf', filters[angle], '-threads', '1', '-q:v', '2',
+            '-f', 'mjpeg', 'pipe:1'], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=3, check=True, env={'LC_ALL': 'C'})
+        jpeg = result.stdout
+        if not (5 <= len(jpeg) <= MAX_JPEG and jpeg.startswith(b'\xff\xd8\xff') and jpeg.endswith(b'\xff\xd9')):
+            return
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+            try:
+                tmp.write(jpeg)
+                tmp.close()
+                os.replace(tmp.name, path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        reply.update(bytes=len(jpeg), rotation_applied_deg=angle, rotation_status='rotated')
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        pass  # Keep the camera JPEG if transformation is unavailable.
 
 
 def magnetic(raw):

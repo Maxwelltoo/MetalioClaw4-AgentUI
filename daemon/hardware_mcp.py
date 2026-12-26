@@ -2,9 +2,7 @@
 import asyncio
 import base64
 import json
-import os
 from pathlib import Path
-import stat
 import sys
 from typing import Annotated
 
@@ -72,19 +70,7 @@ async def magnetic_read() -> dict[str, object]:
 
 
 def jpeg_content(path):
-    path = Path(path)
-    if (path.parent != (socket_path().parent / 'captures').absolute() or path.suffix != '.jpg'
-            or not capture.MEDIA_NAME.fullmatch(path.name)):
-        raise ValueError('unexpected media path')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-                or info.st_nlink != 1 or not 5 <= info.st_size <= capture.MAX_JPEG):
-            raise ValueError('unsafe media file')
-        data = stream.read(capture.MAX_JPEG + 1)
-        if len(data) != info.st_size:
-            raise ValueError('changed media file')
+    data = capture.read_photo(path, socket_path().parent / 'captures')
     return ImageContent(type='image', mimeType='image/jpeg', data=base64.b64encode(data).decode('ascii'))
 
 
@@ -93,9 +79,10 @@ async def camera_capture(include_image: StrictBool = False) -> CallToolResult:
     """Request one real photo. Device may ask for consent. Returns a temporary NAS path.
 
     Optional orientation describes screen tilt near shutter, never lens direction. Check tilt_quality.
-    Set include_image only to return the original JPEG to the MCP client too. Do not retry automatically.
+    Set include_image only to return the same upright JPEG to the MCP client too. Do not retry automatically.
     """
     reply = await query('camera.capture')
+    await asyncio.to_thread(capture.upright_photo, reply, socket_path().parent / 'captures')
     images = []
     if include_image and reply.get('status') == 'ok':
         try:
