@@ -1550,28 +1550,17 @@ bool CaptureStillJpeg(uint8_t* out, std::size_t capacity, std::size_t* written,
             backend.AcknowledgeFrame(event.generation, event.frame->buffer_index);
     });
     backend.Start(generation);
-    const int64_t deadline = esp_timer_get_time() + 8000000;
-    std::shared_ptr<const camera::PreviewFrame> frame;
-    while (esp_timer_get_time() < deadline) {
-        if (cancelled != nullptr && cancelled()) {
-            backend.Stop();
-            return false;
-        }
-        frame = backend.CopyCurrentFrame(generation);
-        if (frame != nullptr && frame->data != nullptr && frame->width > 0 && frame->height > 0)
-            break;
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
-    if (frame == nullptr || frame->data == nullptr) {
+    // Slot zero exists before streaming starts. Only a frame acknowledgement
+    // advances the sequence from zero. Avoid copying an unfilled buffer.
+    if (!backend.WaitForFrame(0, 8000, cancelled)) {
+        ESP_LOGW("media_photo", "first frame wait interrupted or timed out");
         backend.Stop();
         return false;
     }
-    // CopyCurrentFrame returns a stable RGB565 buffer. Require an acknowledgement
-    // after the shutter callback so the JPEG reflects a frame after the visible
-    // shutter indication, rather than the frame that triggered the callback.
-    const uint32_t before_shutter = backend.FrameSequence();
     if (shutter != nullptr) shutter();
-    if (!backend.WaitForFrame(before_shutter, 1500, cancelled)) {
+    const uint32_t after_shutter = backend.FrameSequence();
+    if (!backend.WaitForFrame(after_shutter, 1500, cancelled)) {
+        ESP_LOGW("media_photo", "post-shutter wait interrupted or timed out");
         backend.Stop();
         return false;
     }
@@ -1579,15 +1568,22 @@ bool CaptureStillJpeg(uint8_t* out, std::size_t capacity, std::size_t* written,
         backend.Stop();
         return false;
     }
-    frame = backend.CopyCurrentFrame(generation);
+    const auto frame = backend.CopyCurrentFrame(generation);
+    backend.Stop();
+    if (!frame || !frame->data) {
+        ESP_LOGE("media_photo", "frame copy failed");
+        return false;
+    }
     std::vector<uint8_t> jpeg;
-    const bool encoded = frame != nullptr && frame->data != nullptr &&
-                         camera::codec::EncodeRgb565(
+    const bool encoded = camera::codec::EncodeRgb565(
                              frame->data, static_cast<std::size_t>(frame->width) * frame->height * 2,
                              static_cast<uint16_t>(frame->width), static_cast<uint16_t>(frame->height),
                              82, jpeg);
-    backend.Stop();
-    if (!encoded || jpeg.empty() || jpeg.size() > capacity) return false;
+    if (!encoded || jpeg.empty() || jpeg.size() > capacity) {
+        ESP_LOGE("media_photo", "JPEG failed or out of bounds (%u/%u)",
+                 unsigned(jpeg.size()), unsigned(capacity));
+        return false;
+    }
     std::memcpy(out, jpeg.data(), jpeg.size());
     *written = jpeg.size();
     return true;
