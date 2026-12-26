@@ -168,7 +168,7 @@ class Service:
         if (version != 1 or (op > 6 and op not in (CLOCK, 10, capture.POLL)) or (level > 100 and level != 255) or charging > 1 or
                 size > 128 or any(request[9+size:]) or (op not in (3,5,6,10,capture.POLL) and size)):
             return DENIED, b''
-        if op == capture.POLL and (size != capture.POLL_BODY.size or payload[0] & ~15):
+        if op == capture.POLL and (size != capture.POLL_BODY.size or payload[0] & ~127):
             return DENIED, b''
         panel = None
         if op == 5:
@@ -250,6 +250,8 @@ class Service:
         packet = read_exact(conn, 172, time.monotonic() + 3)
         nonce = packet[:12]
         request = self.cipher.decrypt(nonce, packet[12:], challenge)
+        if request[1] == capture.DOWNLOAD:
+            return self.capture.download(conn, self.cipher, request, challenge + nonce)
         if request[1] == capture.UPLOAD:
             return self.capture.upload(conn, self.cipher, request, challenge + nonce, read_exact)
         if request[1] in (7,8):
@@ -271,6 +273,19 @@ class Service:
 
     def command(self, cmd, peer=None):
         op = cmd.get('op')
+        if op in capture.REMINDERS and cmd.get('session', 'default') == 'default':
+            if op == 'motor.vibrate' and not set(cmd) - {'op','session','ms'}:
+                return self.capture.request(op, 0, peer, ms=cmd.get('ms'))
+            if op == 'audio.play' and not set(cmd) - {'op','session','pcm'}:
+                import base64
+                data = cmd.get('pcm')
+                if isinstance(data, str) and len(data) <= 1280000:
+                    try:
+                        pcm = base64.b64decode(data, validate=True)
+                    except ValueError:
+                        return {'status':'denied'}
+                    return self.capture.request(op, 0, peer, pcm=pcm)
+            return {'status':'denied'}
         if op not in OPS or cmd.get('session', 'default') != 'default':
             return {'status': 'denied'}
         if op in capture.DEVICE_REQUESTS or op == 'tilt.read':
@@ -314,15 +329,20 @@ class Service:
             return
         deadline = time.monotonic() + 2
         data = bytearray()
-        while len(data) < 1024:
-            b = read_exact(conn, 1, deadline)
-            if b == b'\n':
+        # Do not consume the binary collector body after its header line.
+        while len(data) < 1281024:
+            conn.settimeout(max(.001, deadline - time.monotonic()))
+            available = conn.recv(min(32768, 1281024 - len(data)), socket.MSG_PEEK)
+            if not available:
+                return
+            line, sep, _ = available.partition(b'\n')
+            data.extend(read_exact(conn, len(line) + len(sep), deadline))
+            if sep:
                 break
-            data.extend(b)
         else:
             return
         cmd = json.loads(data)
-        if not isinstance(cmd, dict):
+        if not isinstance(cmd, dict) or (len(data) > 1024 and cmd.get('op') != 'audio.play'):
             return
         if cmd.get('op')=='collector' and self.releases is not None:
             reply = self.releases.control(cmd,conn,read_exact)
@@ -408,20 +428,48 @@ def main():
     if sys.argv[1:2] == ['cards']:
         from card_cli import main as cards_main
         return cards_main(sys.argv[2:])
-    parser.add_argument('op', choices=('serve', 'cards') + OPS, help='use cards --help for A2UI commands')
-    parser.add_argument('text', nargs='?', help='session.send only, default reads one line from stdin')
+    outputs = ('audio.speak', 'audio.play', 'motor.vibrate')
+    parser.add_argument('op', choices=('serve', 'cards') + OPS + outputs,
+                        help='use cards --help for A2UI commands')
+    parser.add_argument('text', nargs='?', help='session.send message (default stdin), audio.speak text '
+                        '(up to 300 characters), or audio.play file (4 MiB, 30 seconds max, - for stdin)')
+    parser.add_argument('--ms', type=int, metavar='50..2000', help='motor.vibrate milliseconds (default 300)')
     parser.add_argument('--session', choices=['default'], default='default')
     parser.add_argument('--seconds', type=int, choices=range(1, 16), metavar='1..15',
                         help='audio.record duration in seconds (default 5)')
     args = parser.parse_args()
     if args.seconds is not None and args.op != 'audio.record':
         parser.error('--seconds requires audio.record')
-    if args.op != 'session.send' and args.text is not None:
+    if args.ms is not None and (args.op != 'motor.vibrate' or not 50 <= args.ms <= 2000):
+        parser.error('--ms requires motor.vibrate and a value from 50 to 2000')
+    if args.op in ('audio.speak', 'audio.play'):
+        if args.text is None:
+            parser.error('expected text for audio.speak or file path / - for audio.play')
+    elif args.op != 'session.send' and args.text is not None:
         parser.error('unexpected argument')
     if args.op == 'serve':
         serve()
         return
     cmd = {'op': args.op, 'session': args.session}
+    if args.op == 'motor.vibrate':
+        cmd['ms'] = args.ms if args.ms is not None else 300
+    if args.op in ('audio.speak', 'audio.play'):
+        import base64
+        import playback
+        try:
+            if args.op == 'audio.speak':
+                pcm = playback.prepare(text=args.text)
+            else:
+                if args.text == '-':
+                    data = sys.stdin.buffer.read(playback.MAX_INPUT + 1)
+                else:
+                    with open(args.text, 'rb') as stream:
+                        data = stream.read(playback.MAX_INPUT + 1)
+                pcm = playback.prepare(data=data)
+        except (ValueError, OSError) as exc:
+            print(json.dumps({'status': str(exc) if isinstance(exc, ValueError) else 'unreadable_audio'}))
+            return 1
+        cmd.update(op='audio.play', pcm=base64.b64encode(pcm).decode('ascii'))
     if args.op == 'audio.record':
         cmd['seconds'] = args.seconds if args.seconds is not None else 5
     if args.op == 'session.send':
@@ -430,7 +478,7 @@ def main():
             parser.error('expected 1-128 UTF-8 bytes without NUL')
         cmd['text'] = text
     with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(capture.CLIENT_TIMEOUT if args.op in capture.DEVICE_REQUESTS else 4)
+        client.settimeout(capture.CLIENT_TIMEOUT if args.op in capture.DEVICE_REQUESTS or args.op in outputs else 4)
         client.connect(str(socket_path()))
         client.sendall(json.dumps(cmd, ensure_ascii=False).encode() + b'\n')
         result = json.loads(client.makefile('rb').readline(2048))

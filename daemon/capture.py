@@ -17,7 +17,9 @@ import wave
 from cryptography.exceptions import InvalidTag
 from voice_wire import receive, seal
 
-POLL, UPLOAD = 11, 12
+POLL, UPLOAD, DOWNLOAD = 11, 12, 13
+REMINDERS = {"audio.play": 4, "motor.vibrate": 5}
+MAX_PCM = 30 * 32000
 POLL_BODY = struct.Struct('!BBhhh')
 JOB_BODY = struct.Struct('!8sBB')
 UPLOAD_BODY = struct.Struct('!8sBBIBhhh')
@@ -182,6 +184,8 @@ class Job:
     peer: object
     state: str = 'queued'
     result: dict | None = None
+    pcm: bytes = b''
+    amount: int = 0
 
     def disconnected(self):
         # The local protocol permits exactly one input line. EOF or extra bytes cancel it.
@@ -214,26 +218,41 @@ class Broker:
         with self.cv:
             if not self._fresh(time.monotonic()):
                 return dict(capture_online=False)
-            return dict(capture_online=True, camera_auto=bool(self.flags & 1),
-                        audio_auto=bool(self.flags & 2), magnetic_available=bool(self.flags & 8))
+            result = dict(capture_online=True, camera_auto=bool(self.flags & 1),
+                          audio_auto=bool(self.flags & 2), magnetic_available=bool(self.flags & 8))
+            if self.flags & 64:
+                result.update(reminders_available=True, playback_auto=bool(self.flags & 16),
+                              vibration_auto=bool(self.flags & 32))
+            return result
 
     def _finish(self, job, status, **fields):
         job.result = dict(status=status, **fields)
         self.job = None
         self.cv.notify_all()
 
-    def request(self, op, seconds, peer):
-        kind = DEVICE_REQUESTS[op]
-        if type(seconds) is not int or not (1 <= seconds <= 15 if kind == 2 else seconds == 0):
+    def request(self, op, seconds, peer, *, pcm=b'', ms=0):
+        kind = REMINDERS.get(op) or DEVICE_REQUESTS[op]
+        if kind == 4:
+            if not isinstance(pcm, bytes) or not 2 <= len(pcm) <= MAX_PCM or len(pcm) % 2:
+                return {'status': 'denied'}
+            seconds = (len(pcm) + 31999) // 32000
+        elif kind == 5:
+            if type(ms) is not int or not 50 <= ms <= 2000:
+                return {'status': 'denied'}
+            seconds = 0
+        elif type(seconds) is not int or not (1 <= seconds <= 15 if kind == 2 else seconds == 0):
             return {'status': 'denied'}
         with self.cv:
             now = time.monotonic()
             if self.job is not None:
                 return {'status': 'busy'}
             supported = bool(self.flags & 8) if kind == 3 else self.files is not None
+            if kind in (4, 5):
+                supported = bool(self.flags & 64)
             if not self._fresh(now) or not supported:
                 return {'status': 'unavailable'}
-            self.job = job = Job(secrets.token_bytes(8), kind, seconds, self.session, now + QUEUE, peer)
+            self.job = job = Job(secrets.token_bytes(8), kind, seconds, self.session, now + QUEUE, peer,
+                                 pcm=pcm, amount=len(pcm) if kind == 4 else ms)
             self.cv.notify_all()
             try:
                 while job.result is None:
@@ -259,7 +278,8 @@ class Broker:
             self.tilt = tilt(x, y, z, self.profile, prior) if flags & 4 else None
             job = self.job
             if job is not None and job.state == 'queued':
-                if job.session != session or (job.kind == 3 and not flags & 8):
+                if (job.session != session or (job.kind == 3 and not flags & 8)
+                        or (job.kind in (4, 5) and not flags & 64)):
                     self._finish(job, 'unavailable')
                 elif now >= job.deadline:
                     self._finish(job, 'expired')
@@ -268,7 +288,8 @@ class Broker:
                 else:
                     duration = MAGNETIC_EXECUTION if job.kind == 3 else EXECUTION
                     job.state, job.deadline = 'sent', now + duration
-                    return JOB_BODY.pack(job.ticket, job.kind, job.seconds)
+                    body = JOB_BODY.pack(job.ticket, job.kind, job.seconds)
+                    return body + struct.pack('!I', job.amount) if job.kind in (4, 5) else body
             return b''
 
     def dispatch_failed(self, payload):
@@ -277,12 +298,31 @@ class Broker:
             if job is not None and job.state == 'sent' and job.ticket == payload[:8]:
                 self._finish(job, 'unavailable')
 
+    def download(self, conn, cipher, request, aad):
+        # A second authenticated request after local consent prevents stale
+        # reminders from starting when the requesting client has gone away.
+        if (request[:9] != bytes([1, DOWNLOAD, 255, 0, 0, 0, 0, 0, 8]) or any(request[17:])):
+            return
+        with self.cv:
+            job = self.job
+            if (not job or job.kind not in (4, 5) or job.state != 'sent' or job.ticket != request[9:17]
+                    or time.monotonic() >= job.deadline or job.disconnected()):
+                return
+            job.state = 'playing'
+        conn.settimeout(2)
+        conn.sendall(seal(cipher, aad + b'R', 0, struct.pack('!I', job.amount)))
+        for at in range(0, len(job.pcm), 4096):
+            with self.cv:
+                if self.job is not job or time.monotonic() >= job.deadline or job.disconnected():
+                    return
+            conn.sendall(seal(cipher, aad + b'R', 1 + at // 4096, job.pcm[at:at+4096]))
+
     def _report(self, conn, cipher, request, aad, read):
         size_header = request[8]
         ticket, kind, result, size, valid, x, y, z = UPLOAD_BODY.unpack_from(request, 9)
         with self.cv:
             job = self.job
-            if job is None or job.state != 'sent' or ticket != job.ticket:
+            if job is None or job.state not in ('sent', 'playing') or ticket != job.ticket:
                 return False
             if (kind != job.kind or request[0] != 1 or any(request[9 + size_header:])
                     or size_header not in (UPLOAD_BODY.size, UPLOAD_BODY.size + MAGNETIC.size)
@@ -293,6 +333,14 @@ class Broker:
                 self._finish(job, 'expired')
                 return False
             extra = request[9 + UPLOAD_BODY.size:9 + size_header]
+            if kind in (4, 5):
+                if (valid or x or y or z or extra or size or result >= len(RESULTS)
+                        or (not result and job.state != 'playing')):
+                    self._finish(job, 'failed')
+                    return False
+                fields = {} if result else {'duration_ms': (job.amount+31)//32 if kind == 4 else job.amount}
+                self._finish(job, RESULTS[result], **fields)
+                return True
             if result:
                 size_ok = not extra and size == 0
             elif kind == 1:

@@ -12,6 +12,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field, StrictBool
 import capture
+import playback
 from metalio import socket_path
 
 server = FastMCP('Metalio', log_level='ERROR')
@@ -21,8 +22,9 @@ recording = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempoten
 
 async def query(op, **kwargs):
     # Closing the socket on cancellation tells the daemon to abandon this request.
+    operation = op in capture.DEVICE_REQUESTS or op in ('audio.play', 'motor.vibrate')
     try:
-        async with asyncio.timeout(capture.CLIENT_TIMEOUT if op in capture.DEVICE_REQUESTS else 3):
+        async with asyncio.timeout(capture.CLIENT_TIMEOUT if operation else 3):
             reader, writer = await asyncio.open_unix_connection(socket_path(), limit=4096)
             try:
                 writer.write(json.dumps(dict(op=op, **kwargs)).encode() + b'\n')
@@ -30,7 +32,7 @@ async def query(op, **kwargs):
                 reply = json.loads(await reader.readline())
             finally:
                 writer.close()
-            if op in capture.DEVICE_REQUESTS:
+            if operation:
                 return reply
             if not reply.get('online') or reply.get('status') != 'ok':
                 return dict(status='unavailable', online=bool(reply.get('online')), age_s=reply.get('age_s'))
@@ -99,6 +101,44 @@ async def audio_record(seconds: Annotated[int, Field(strict=True, ge=1, le=15)] 
     16 kHz mono signed 16-bit PCM. Do not retry automatically.
     """
     return await query('audio.record', seconds=seconds)
+
+
+async def _play(**source):
+    try:
+        pcm = await asyncio.to_thread(playback.prepare, **source)
+    except ValueError as exc:
+        return dict(status=str(exc))
+    return await query('audio.play', pcm=base64.b64encode(pcm).decode('ascii'))
+
+
+@server.tool(annotations=recording)
+async def audio_speak(text: Annotated[str, Field(strict=True, min_length=1, max_length=playback.MAX_TEXT)]) -> dict[str, object]:
+    """Send up to 300 characters to the NAS-configured TTS provider and play aloud once (30 s max).
+
+    Check device_status for reminders_available and playback_auto. Do not retry automatically.
+    """
+    return await _play(text=text)
+
+
+@server.tool(annotations=recording)
+async def audio_play(audio_base64: Annotated[str, Field(strict=True)]) -> dict[str, object]:
+    """Play one Base64-encoded audio file (e.g. WAV or MP3, up to 4 MiB and 30 s). No paths or URLs.
+
+    Check device_status for reminders_available and playback_auto. Do not retry automatically.
+    """
+    if len(audio_base64) > 4 * ((playback.MAX_INPUT + 2) // 3):
+        return dict(status='too_large')
+    try:
+        data = base64.b64decode(audio_base64, validate=True)
+    except ValueError:
+        return dict(status='invalid_audio')
+    return await _play(data=data)
+
+
+@server.tool(annotations=recording)
+async def motor_vibrate(ms: Annotated[int, Field(strict=True, ge=50, le=2000)] = 300) -> dict[str, object]:
+    """Vibrate the paired terminal once (50–2000 ms). Check vibration_auto. Do not retry automatically."""
+    return await query('motor.vibrate', ms=ms)
 
 
 if __name__ == '__main__':

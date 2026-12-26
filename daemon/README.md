@@ -92,6 +92,14 @@ Unix socket 位于 `$XDG_RUNTIME_DIR/metalio/control.sock`，未设置环境变�
 
 `tilt.read` 保留原始 `x_mg/y_mg/z_mg`。有配置时 `corrected_mg` 按右、上、屏幕向外排列，先减偏置再乘增益。`screen_inclination_deg` 从朝上 0° 到竖直 90°、朝下 180°。`pitch_deg` 和 `roll_deg` 沿用 atan2(-x,hypot(y,z))、atan2(y,z)，后者在接近奇异姿态时为空。`tilt_quality` 的 `single_sample` 表示缺少近期参照，`consistent`、`changed` 按同会话 10 秒内参考向量差是否超过 100 mg 区分，不能证明曝光时静止。模长偏离 1 g 超过 90 mg 时 `acceleration_suspect` 不给角度，超出 700–1300 mg 时不提供倾角样本。
 
+### 声音和振动提醒
+
+先升级 NAS，再升级设备。`metalio status` 的 `reminders_available` 为真时支持提醒。应用抽屉的应用配置提供独立的自动播放音频、自动振动开关，默认均关闭。关闭时需在设备确认，开启时可在倒计时内取消。锁屏不补播，唤醒监听或录音占用音频时可能返回 busy。失败或回执丢失时不要自动重放。
+
+- `metalio audio.speak '喝水时间到了'` 或 MCP `audio_speak(text)` 使用 NAS 配置的语音合成服务，最多 300 字符。合成在设备确认之前执行，文本会发送给已配置的 TTS 提供方。
+- `metalio audio.play alert.wav` 或 `metalio audio.play -` 从文件或标准输入读取，MCP `audio_play(audio_base64)` 接收 Base64 文件。输入最多 4 MiB，使用系统 ffmpeg 转为 16 kHz 单声道 16 位 PCM，单次最多 30 秒。遵循设备当前音量。
+- `metalio motor.vibrate --ms 300` 或 MCP `motor_vibrate(ms)` 请求 50～2000 ms 中档脉冲，默认 300 ms。成功表示已提交给输出驱动，`duration_ms` 为请求时长，无法确认物理响度或触感。
+
 安装的 `metalio` 使用 `/usr/bin/python3 -I`，忽略 Python 环境变量和用户包目录，依赖系统安装的 cryptography。CLI 和 MCP 使用快门时的加速度为照片转正，返回 `rotation_applied_deg`（顺时针 0、90、180、270）和 `rotation_status`（upright、rotated、uncertain、fallback）。侧立时宽高互换。接近平放、对角线或读数异常时保留原图。旋转使用 `/usr/bin/ffmpeg` 重新编码，失败或超过 512 KiB 保留原图。两种客户端都返回处理后的文件大小，MCP 内嵌照片与文件一致。直接调用 Unix socket 保留原始照片。
 
 `camera.capture` 和 `magnetic.read` 的 `orientation` 使用设备随结果发来的快照。缺磁场仍可返回倾角，缺加速度不回填旧姿态。`accel_calibrated` 仅表示六面校正，整体 `calibrated` 仍为 false。`magnetic_strength_uT` 保留原始模长，`debiased_strength_uT` 仅用于干扰检查，偏离参考值超过 20% 标记 `field_anomaly`。无异常也不能验证磁北，航向和偏航均为空。屏幕姿态不能直接解释为相机光轴。

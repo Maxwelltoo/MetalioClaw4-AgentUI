@@ -13,7 +13,7 @@ async def verify(runtime,offline):
     async with stdio_client(spec) as (r,w),ClientSession(r,w) as session:
         init=await session.initialize()
         tools=(await session.list_tools()).tools
-        media = {'camera_capture', 'audio_record'}
+        media = {'camera_capture', 'audio_record', 'audio_speak', 'audio_play', 'motor_vibrate'}
         assert {t.name for t in tools} == media | {'device_status','device_info','battery_read','tilt_read','magnetic_read'}
         print(init.protocolVersion,'offline' if offline else 'live')
         for t in tools:
