@@ -349,6 +349,15 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
     bool remote = false;
     enum class Shot { Metering, Ready, Triggered, Copied, Failed };
     std::atomic<Shot> shot{Shot::Metering};
+    std::atomic<bool> panel_requested{false};
+    std::atomic<bool> panel_done{false};
+    std::mutex cancel_mutex;
+    bool (*panel_cancelled)() = nullptr;
+
+    bool CancelledDuringPanel() {
+        std::lock_guard guard(cancel_mutex);
+        return panel_cancelled && panel_cancelled();
+    }
 
     bool PrepareBuffers() {
         if (remote) return true;  // Remote capture never displays a preview.
@@ -864,12 +873,15 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
         int next_log = 0;
         bool armed = false;
         PhotoTrace("streaming");
+        // The media task can restore the display while CSI delivers frames.
+        panel_requested.store(true);
         while (running.load(std::memory_order_acquire)) {
             v4l2_buffer buf{};
             buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
             buf.memory = V4L2_MEMORY_MMAP;
             if (ioctl(camera.fd, VIDIOC_DQBUF, &buf) != 0) break;
             constexpr size_t bytes = kRemoteWidth * kRemoteHeight * 2;
+            if (CancelledDuringPanel()) running.store(false);
             if (!running.load() || buf.index >= static_cast<unsigned>(camera.buffer_count) ||
                 camera.buffer_size[buf.index] < bytes || (buf.bytesused && buf.bytesused < bytes) ||
                 (buf.flags & V4L2_BUF_FLAG_ERROR)) {
@@ -896,10 +908,10 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
             if (shot.load() == Shot::Metering) {
                 const int ms = int((esp_timer_get_time() - started)/1000);
                 const auto means = PreviewMeans::Sample(src, kRemoteWidth, kRemoteHeight);
-                const bool ready = exposure.Ready(ms, means);
+                const bool ready = exposure.Ready(ms, means) && panel_done.load();
                 if (ms >= next_log || ready) {
                     PhotoTrace(ready ? "stable" : "meter", means.luma());
-                    next_log = ms + 300;
+                    next_log = ms + 400;
                 }
                 if (ready) shot.store(Shot::Ready);
             } else if (shot.load() == Shot::Triggered) {
@@ -945,15 +957,19 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
             if (remote) PhotoResources("initialized");
             vTaskDelay(pdMS_TO_TICKS(kCamResetRecoverMs));
             if (running.load(std::memory_order_acquire)) {
-                if (remote) PhotoResources("panel");
-                (void)metalio_claw_4_replay_panel_vendor_init();
+                if (!remote) (void)metalio_claw_4_replay_panel_vendor_init();
                 if (remote) PhotoResources("open");
                 if (OpenDevice(true) != ESP_OK) {
+                    if (remote) (void)metalio_claw_4_replay_panel_vendor_init();
                     EmitStatus("Camera device open failed",
                                StatusCode::CameraStartupFailed);
                 } else if (remote) {
                     RunRemote();
                     CloseDevice();
+                    // If cancellation won the race with the media task, finish
+                    // the mandatory display restore here before releasing CSI.
+                    if (panel_requested.exchange(false))
+                        (void)metalio_claw_4_replay_panel_vendor_init();
                 } else {
                     int64_t stats_window_started_us = esp_timer_get_time();
                     uint32_t dq_window_frames = 0;
@@ -1631,10 +1647,27 @@ std::shared_ptr<const PreviewFrame> CaptureBackend::TakeRemote(
     Start(generation);
     auto deadline = esp_timer_get_time() + 12000000;
     while (esp_timer_get_time() < deadline && !(cancelled && cancelled())) {
+        if (impl_->panel_requested.exchange(false)) {
+            {
+                std::lock_guard guard(impl_->cancel_mutex);
+                impl_->panel_cancelled = cancelled;
+            }
+            PhotoTrace("panel");
+            const auto result = metalio_claw_4_replay_panel_vendor_init();
+            PhotoTrace("panel_done", int(result));
+            {
+                std::lock_guard guard(impl_->cancel_mutex);
+                impl_->panel_cancelled = nullptr;
+            }
+            if (result != ESP_OK) break;
+            impl_->panel_done.store(true);
+            continue;
+        }
         const auto state = impl_->shot.load();
         if (state == Impl::Shot::Failed || !impl_->running.load()) break;
         if (state == Impl::Shot::Copied) return impl_->captured_frame;
         if (state == Impl::Shot::Ready) {
+            PhotoTrace("shutter");
             if (shutter) shutter();
             impl_->shot.store(Impl::Shot::Triggered);
             deadline = esp_timer_get_time() + 2500000;
