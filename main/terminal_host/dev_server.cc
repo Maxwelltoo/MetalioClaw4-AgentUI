@@ -1,4 +1,5 @@
 #include "dev_server.h"
+#include "photo_trace.h"
 #include "board.h"
 #include "cx25601n.h"
 #include "catalog.h"
@@ -175,9 +176,11 @@ void Serve(int fd) {
             used += snprintf(reinterpret_cast<char*>(plain) + used, 50, "%s\n", boot_event);
         for (unsigned i=events>64?events-63:0;i<events;i++) {
             size_t len=strlen(history[i%64]);
-            if (used+len+1>catalog::kLimit) break;
+            if (used+len+1>chunk) break;
             memcpy(plain+used,history[i%64],len);used+=len;plain[used++]='\n';
         }
+        // The logs response must fit one outgoing record, not the larger install buffer.
+        used += photo_trace::Append(reinterpret_cast<char*>(plain) + used, chunk - used);
         s.Send(fd,plain,used);
         return;
     }
@@ -234,6 +237,7 @@ void Server(void*) {
         if (loaded && UiDispatcher::Post([](){SetInitialScript(reinterpret_cast<char*>(plain),length); Done();})) xSemaphoreTake(finished,portMAX_DELAY);
     }
     catalog::Load();
+    (void)photo_trace::Storage();  // Keep the one-time allocation out of capture measurements.
     Event("boot",esp_reset_reason());
     memcpy(boot_event,history[0],sizeof(boot_event));
     terminal::StartPairingWifi();
