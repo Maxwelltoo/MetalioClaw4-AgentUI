@@ -102,6 +102,7 @@ struct Session {
 // Owned entirely by Server. No free-form logs, payloads, addresses or credentials.
 char (*history)[192];
 unsigned events=0;
+char boot_event[48]{};
 void Snapshot(char* buf) {
         BatterySnapshot b{};
         bool fresh=Board::GetInstance().GetBatterySnapshot(b) && b.has_data && b.fresh;
@@ -169,7 +170,10 @@ void Serve(int fd) {
     if (plain[0]==11) {
         if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
         size_t used=snprintf(reinterpret_cast<char*>(plain),256,"1 0 %u 0 0 0 0 ",(unsigned)boot_id);
-        for (unsigned i=events>64?events-64:0;i<events;i++) {
+        // Preserve reset cause even after periodic power samples evict boot.
+        if (events > 64)
+            used += snprintf(reinterpret_cast<char*>(plain) + used, 50, "%s\n", boot_event);
+        for (unsigned i=events>64?events-63:0;i<events;i++) {
             size_t len=strlen(history[i%64]);
             if (used+len+1>catalog::kLimit) break;
             memcpy(plain+used,history[i%64],len);used+=len;plain[used++]='\n';
@@ -231,6 +235,7 @@ void Server(void*) {
     }
     catalog::Load();
     Event("boot",esp_reset_reason());
+    memcpy(boot_event,history[0],sizeof(boot_event));
     terminal::StartPairingWifi();
     sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(port);addr.sin_addr.s_addr=htonl(INADDR_ANY);
     int sock=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
