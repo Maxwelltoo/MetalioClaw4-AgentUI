@@ -1417,7 +1417,10 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
             .owner = shared_from_this(),
             .generation = generation.load(std::memory_order_acquire),
         };
-        if (xTaskCreatePinnedToCore(WorkerEntry, "cam_screen", 8 * 1024, context,
+        // The remote worker skips effects and review. Measured peak stack use
+        // was 3152 bytes with the 8 KiB stack. Leave nearly 3 KiB of headroom.
+        const uint32_t stack_bytes = (remote ? 6 : 8) * 1024;
+        if (xTaskCreatePinnedToCore(WorkerEntry, "cam_screen", stack_bytes, context,
                                     tskIDLE_PRIORITY + 4, &handle, 0) == pdPASS) {
             task_handle.store(handle, std::memory_order_release);
         } else {
