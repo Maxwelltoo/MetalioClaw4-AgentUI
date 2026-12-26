@@ -15,6 +15,7 @@ struct Session {
     Mode mode = Mode::Idle;
     uint32_t epoch = 0;
     uint32_t detector_epoch = 0;
+    uint32_t reminder_token = 0;
     bool hit = false;
     // A one-shot host capture may temporarily take the input route while the
     // wake switch remains enabled. Restore Armed after finish/cancel; the
@@ -121,7 +122,7 @@ bool VoiceRecord(std::size_t target_samples) {
     std::vector<int16_t> reserved;
     reserved.reserve(kLimit);
     std::lock_guard lock(session.mutex);
-    if (!Available() || session.mode == Mode::Recording || session.mode == Mode::Ready) return false;
+    if (!Available() || audio->LocalPlaying() || session.mode == Mode::Recording || session.mode == Mode::Ready) return false;
     session.resume_armed = session.mode == Mode::Armed;
     session.target_samples = target_samples;
     session.pcm.swap(reserved);
@@ -163,7 +164,7 @@ bool VoiceFinish(std::vector<int16_t>& out) {
 bool VoiceArm(bool enabled) {
     if (!audio || (enabled && (!audio->LocalWakeAvailable() || !audio->IsIdle()))) return false;
     std::lock_guard lock(session.mutex);
-    if (enabled && (!Available() || session.mode == Mode::Recording || session.mode == Mode::Ready)) return false;
+    if (enabled && (!Available() || audio->LocalPlaying() || session.mode == Mode::Recording || session.mode == Mode::Ready)) return false;
     session.hit = false;
     if (!enabled && session.mode != Mode::Armed) return true;
     if (enabled && session.mode == Mode::Armed) return true;
@@ -194,16 +195,18 @@ void VoiceCancel(bool restore_armed) {
         session.mode = rearm ? Mode::Armed : Mode::Idle;
         session.hit = false;
         session.pcm.swap(discarded);
-        audio->CancelLocalPlayback();
+        if (!audio->LocalPlaying(session.reminder_token)) audio->CancelLocalPlayback();
         audio->SignalLocalInput();
     }
 }
 
-bool VoicePlay(std::vector<int16_t>&& samples) {
-    if (!Available() || samples.empty()) return false;
+bool VoicePlay(std::vector<int16_t>&& samples, std::shared_ptr<ReminderPcm> reminder) {
+    if (!Available() || (samples.empty() && !reminder)) return false;
     std::lock_guard lock(session.mutex);
     if (!Available() || session.mode != Mode::Idle || session.hit) return false;
-    return audio->PlayLocalPcm(std::move(samples));
+    if (!audio->PlayLocalPcm(std::move(samples), reminder)) return false;
+    session.reminder_token = reminder ? reminder->token : 0;
+    return true;
 }
 
 bool VoicePlaying() { return audio && audio->LocalPlaying(); }

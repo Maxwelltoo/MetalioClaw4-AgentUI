@@ -16,7 +16,22 @@ namespace agent_ui::terminal {
 namespace {
 constexpr char kNamespace[] = "metalio_media";
 constexpr char kFlags[] = "auto_flags";
+// Keep old firmware's 0..3 value intact on downgrade.
+constexpr char kReminderFlags[] = "reminder_flags";
+constexpr uint8_t kPhoto = 1, kRecord = 2, kPlayback = 1 << 4, kVibration = 1 << 5;
+constexpr uint8_t kCaptureMask = kPhoto | kRecord;
+constexpr uint8_t kReminderMask = kPlayback | kVibration;
 constexpr int64_t kSecond = 1000000;
+
+constexpr uint8_t AutoBit(uint8_t kind) {
+    switch (kind) {
+        case 1: return kPhoto;
+        case 2: return kRecord;
+        case 4: return kPlayback;
+        case 5: return kVibration;
+        default: return 0;
+    }
+}
 std::atomic<uint8_t> preferences{0};
 std::atomic<bool> ready{false};
 std::atomic<bool> initialized{false};
@@ -46,6 +61,7 @@ struct Overlay {
     lv_obj_t* stop = nullptr;
     int64_t due = 0;
     int countdown = -1;
+    uint8_t kind = 0;
     bool live = false;
     bool drawn = false;
     bool flushed = false;
@@ -73,6 +89,10 @@ lv_obj_t* Text(lv_obj_t* parent, const char* text, int x, int y, const lv_font_t
     return label;
 }
 
+const char* Hint(bool enabled) {
+    return enabled ? "开启后倒计时 2 秒，可取消" : "每次请求都需手动允许";
+}
+
 void Toggle(lv_event_t* e) {
     if (!Touch(e) || !ready.load() || ui.root) return;
     auto* row = lv_event_get_target_obj(e);
@@ -82,7 +102,9 @@ void Toggle(lv_event_t* e) {
     nvs_handle_t handle;
     auto err = nvs_open(kNamespace, NVS_READWRITE, &handle);
     if (err == ESP_OK) {
-        err = nvs_set_u8(handle, kFlags, flags);
+        const bool reminder = (bit & kReminderMask) != 0;
+        err = nvs_set_u8(handle, reminder ? kReminderFlags : kFlags,
+                         flags & (reminder ? kReminderMask : kCaptureMask));
         if (err == ESP_OK) err = nvs_commit(handle);
         nvs_close(handle);
     }
@@ -94,7 +116,7 @@ void Toggle(lv_event_t* e) {
     }
     preferences.store(flags);
     lv_obj_set_state(lv_obj_get_child(row, -1), LV_STATE_CHECKED, (flags & bit) != 0);
-    lv_label_set_text(hint, (flags & bit) ? "已开启，采集前可取消" : "已关闭，每次采集前询问");
+    lv_label_set_text(hint, Hint((flags & bit) != 0));
     lv_obj_set_style_text_color(hint, lv_color_hex(c.accent), 0);
     PlayHaptic(HapticStrength::Light);
 }
@@ -104,11 +126,10 @@ void Setting(lv_obj_t* page, int y, uint8_t bit, const char* icon, const char* n
     auto* row = lv_button_create(page);
     StyleSurface(row);
     lv_obj_set_pos(row, 34, y);
-    lv_obj_set_size(row, 652, 138);
-    Text(row, icon, 26, 51, fonts::IconLarge(), c.accent);
-    Text(row, name, 90, 27, fonts::MediumBold(), c.text);
-    auto* hint = Text(row, (preferences.load() & bit) ? "已开启，采集前可取消" : "已关闭，每次采集前询问",
-                      90, 80, fonts::Small(), c.muted);
+    lv_obj_set_size(row, 652, 98);
+    Text(row, icon, 26, 32, fonts::IconLarge(), c.accent);
+    Text(row, name, 90, 13, fonts::MediumBold(), c.text);
+    auto* hint = Text(row, Hint((preferences.load() & bit) != 0), 90, 56, fonts::Small(), c.muted);
     // Parent receives all clicks. The switch is a read-only reflection of NVS.
     auto* toggle = lv_switch_create(row);
     lv_obj_remove_flag(toggle, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CHECKABLE));
@@ -142,14 +163,17 @@ void Frame(lv_event_t* e) {
     if (lv_event_get_code(e) == LV_EVENT_REFR_READY && ui.flushed) ui.visible = true;
 }
 
-void BeginCapture() {
+void BeginOperation() {
     // Do not unblock the worker until the new status actually reached a frame.
     ui.live = true;
     ui.drawn = ui.flushed = ui.visible = false;
     if (ui.allow) lv_obj_add_flag(ui.allow, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_width(ui.stop, 524);
     lv_label_set_text(lv_obj_get_child(ui.stop, 0), "停止并取消");
-    lv_label_set_text(ui.detail, "正在采集或传输，请保持屏幕解锁");
+    const char* detail = ui.kind == 4 ? "正在接收或播放音频，请保持屏幕解锁" :
+                         ui.kind == 5 ? "正在振动，请保持屏幕解锁" :
+                                        "正在采集或传输，请保持屏幕解锁";
+    lv_label_set_text(ui.detail, detail);
     lv_obj_set_style_text_color(ui.title, lv_color_hex(Theme::Get().colors().danger), 0);
     lv_obj_invalidate(ui.root);
 }
@@ -158,7 +182,7 @@ void OnAction(lv_event_t* e) {
     if (!Touch(e) || !ui.root || lv_screen_active() != ui.screen) return;
     if (lv_event_get_target_obj(e) == ui.allow) {
         if (!ui.visible || ui.live) return;
-        BeginCapture();
+        BeginOperation();
     } else {
         Resolve(ui.allow && !ui.live ? 1 : 2);
     }
@@ -185,15 +209,22 @@ void Show(const Request& r) {
     lv_obj_add_flag(ui.root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(ui.root, LV_OBJ_FLAG_GESTURE_BUBBLE);
     const auto& c = Theme::Get().colors();
-    const bool photo = r.kind == 1;
-    auto* icon = Text(ui.root, photo ? FONT_AWESOME_CAMERA : FONT_AWESOME_MICROPHONE,
-                      0, 0, fonts::IconLarge(), c.accent);
+    ui.kind = r.kind;
+    const char* glyph = r.kind == 1 ? FONT_AWESOME_CAMERA : r.kind == 2 ? FONT_AWESOME_MICROPHONE :
+                        r.kind == 4 ? FONT_AWESOME_VOLUME_HIGH : FONT_AWESOME_BELL;
+    const char* title = r.kind == 1 ? "Agent 请求拍照" : r.kind == 2 ? "Agent 请求录音" :
+                        r.kind == 4 ? "Agent 请求播放音频" : "Agent 请求振动";
+    auto* icon = Text(ui.root, glyph, 0, 0, fonts::IconLarge(), c.accent);
     lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 122);
-    ui.title = Text(ui.root, photo ? "Agent 请求拍照" : "Agent 请求录音", 0, 0, fonts::LargeBold(), c.text);
+    ui.title = Text(ui.root, title, 0, 0, fonts::LargeBold(), c.text);
     lv_obj_align(ui.title, LV_ALIGN_TOP_MID, 0, 188);
     auto* target = Text(ui.root, "", 0, 0, fonts::Medium(), c.text);
-    if (photo) lv_label_set_text(target, "拍摄一张照片，发送至配对的 NAS");
-    else lv_label_set_text_fmt(target, "录音 %u 秒，发送至配对的 NAS", unsigned(r.seconds));
+    switch (r.kind) {
+        case 1: lv_label_set_text(target, "拍摄一张照片，发送至配对的 NAS"); break;
+        case 2: lv_label_set_text_fmt(target, "录音 %u 秒，发送至配对的 NAS", unsigned(r.seconds)); break;
+        case 4: lv_label_set_text_fmt(target, "播放配对 NAS 的音频，约 %u 秒", unsigned(r.seconds)); break;
+        case 5: lv_label_set_text(target, "设备将振动一次"); break;
+    }
     lv_obj_align(target, LV_ALIGN_TOP_MID, 0, 297);
     ui.detail = Text(ui.root, "", 0, 0, fonts::Medium(), c.warning);
     lv_obj_align(ui.detail, LV_ALIGN_TOP_MID, 0, 373);
@@ -230,7 +261,7 @@ void Tick(lv_timer_t*) {
     const int64_t now = esp_timer_get_time();
     if (r.automatic && ui.visible && !ui.due) ui.due = now + 2 * kSecond;
     if (ui.due && now >= ui.due) {
-        if (r.automatic) BeginCapture();
+        if (r.automatic) BeginOperation();
         else Resolve(5);
         return;
     }
@@ -245,10 +276,11 @@ void Tick(lv_timer_t*) {
 void DrawMediaSettings(lv_obj_t* page) {
     const auto& c = Theme::Get().colors();
     Text(page, "应用配置", 34, 76, fonts::MediumBold(), c.text);
-    Text(page, "配对的 Agent 可请求拍照或录音", 34, 132, fonts::Medium(), c.muted);
-    Setting(page, 201, 1, FONT_AWESOME_CAMERA, "自动拍照");
-    Setting(page, 359, 2, FONT_AWESOME_MICROPHONE, "自动录音");
-    Text(page, "锁屏时不采集。开启后仍有倒计时，可随时停止。", 34, 536, fonts::Small(), c.muted);
+    Text(page, "配对的 Agent 仅可在屏幕解锁时请求以下操作", 34, 124, fonts::Small(), c.muted);
+    Setting(page, 164, kPhoto, FONT_AWESOME_CAMERA, "自动拍照");
+    Setting(page, 274, kRecord, FONT_AWESOME_MICROPHONE, "自动录音");
+    Setting(page, 384, kPlayback, FONT_AWESOME_VOLUME_HIGH, "自动播放音频");
+    Setting(page, 494, kVibration, FONT_AWESOME_BELL, "自动振动");
 }
 
 void InitMediaUi() {
@@ -256,7 +288,10 @@ void InitMediaUi() {
     nvs_handle_t handle;
     if (nvs_open(kNamespace, NVS_READONLY, &handle) == ESP_OK) {
         uint8_t flags = 0;
-        if (nvs_get_u8(handle, kFlags, &flags) == ESP_OK && flags <= 3) preferences.store(flags);
+        uint8_t saved = 0;
+        if (nvs_get_u8(handle, kFlags, &flags) == ESP_OK && !(flags & ~kCaptureMask)) saved = flags;
+        if (nvs_get_u8(handle, kReminderFlags, &flags) == ESP_OK && !(flags & ~kReminderMask)) saved |= flags;
+        preferences.store(saved);
         nvs_close(handle);
     }
     if (!lv_timer_create(Tick, 40, nullptr)) {
@@ -268,10 +303,13 @@ void InitMediaUi() {
     ready.store(true);
 }
 
-uint8_t MediaAutoFlags() { return preferences.load(); }
+uint8_t MediaAutoFlags() { return preferences.load() & kCaptureMask; }
+uint8_t ReminderFlags() { return preferences.load() & kReminderMask; }
 
 int AwaitMediaPermission(uint8_t kind, uint8_t seconds) {
-    if (!ready.load() || (kind != 1 && kind != 2) || (kind == 2 && (!seconds || seconds > 15))) return 4;
+    const uint8_t bit = AutoBit(kind);
+    if (!ready.load() || !bit || (kind == 2 && (!seconds || seconds > 15)) ||
+        (kind == 4 && (!seconds || seconds > 30))) return 4;
     {
         std::lock_guard guard(mutex);
         if (request.owner) return 3;
@@ -280,7 +318,7 @@ int AwaitMediaPermission(uint8_t kind, uint8_t seconds) {
         request.owner = xTaskGetCurrentTaskHandle();
         request.kind = kind;
         request.seconds = seconds;
-        request.automatic = (MediaAutoFlags() & kind) != 0;
+        request.automatic = (preferences.load() & bit) != 0;
         request.result = -1;
         request.deadline = esp_timer_get_time() + 15 * kSecond;
         request.screen_off = StandbyView::ScreenOffGeneration();

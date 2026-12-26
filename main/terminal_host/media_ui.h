@@ -11,8 +11,11 @@ void DrawMediaSettings(lv_obj_t* page);
 
 // Persisted device preferences. Bit 0: photos, bit 1: microphone.
 uint8_t MediaAutoFlags();
+// Bit 4: speaker, bit 5: vibration. Both default to manual confirmation.
+uint8_t ReminderFlags();
 
-// One worker owns the transaction. kind = 1 (photo) or 2 (recording).
+// One worker owns the transaction. kind = 1 (photo), 2 (recording),
+// 4 (playback, rounded up to whole seconds), or 5 (one vibration).
 // Returns 0 after the live indicator is painted, 1 denied, 2 cancelled,
 // 3 busy, 4 unavailable, 5 timed out. Poll throughout capture and upload.
 int AwaitMediaPermission(uint8_t kind, uint8_t seconds);

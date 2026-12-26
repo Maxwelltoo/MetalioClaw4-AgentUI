@@ -127,14 +127,22 @@ void AudioService::ConfigureLocalInput(LocalInputStep step, void (*detected)()) 
 #endif
 }
 
-bool AudioService::PlayLocalPcm(std::vector<int16_t>&& samples) {
-    if (!local_step_ || !codec_ || codec_->output_sample_rate() != 16000 || samples.empty()) return false;
+bool AudioService::PlayLocalPcm(std::vector<int16_t>&& samples, std::shared_ptr<ReminderPcm> reminder) {
+    if (!local_step_ || !codec_ || codec_->output_sample_rate() != 16000) return false;
+    if (reminder) {
+        if (!samples.empty() || !reminder->data || !reminder->count || reminder->token ||
+            external_recording_active_.load()) return false;
+    } else if (samples.empty()) return false;
     auto task = std::make_unique<AudioTask>();
     std::unique_lock lock(audio_queue_mutex_, std::try_to_lock);
     if (!lock || service_stopped_ || external_playback_active_.load() ||
         audio_playback_active_.load() || !audio_playback_queue_.empty() || !audio_decode_queue_.empty()) return false;
     if (!++local_sequence_) ++local_sequence_;
     task->local_token = local_sequence_;
+    if (reminder) {
+        reminder->token = local_sequence_;
+        task->reminder = std::move(reminder);
+    }
     task->type = kAudioTaskTypeDecodeToPlaybackQueue;
     task->pcm.swap(samples);
     local_playing_.store(local_sequence_);
@@ -412,13 +420,19 @@ void AudioService::AudioOutputTask() {
         if (task->local_token) {
             std::vector<int16_t> frame;
             frame.reserve(320);
-            for (size_t offset = 0; offset < task->pcm.size(); offset += 320) {
-                if (local_playing_.load() != task->local_token || external_playback_active_.load()) break;
-                const size_t end = std::min(offset + 320, task->pcm.size());
-                frame.assign(task->pcm.begin() + offset, task->pcm.begin() + end);
+            auto* reminder = task->reminder.get();
+            const int16_t* data = reminder ? reminder->data.get() : task->pcm.data();
+            const size_t count = reminder ? reminder->count : task->pcm.size();
+            size_t offset = 0;
+            for (; offset < count; offset += 320) {
+                if (local_playing_.load() != task->local_token || external_playback_active_.load() ||
+                    (reminder && external_recording_active_.load())) break;
+                const size_t end = std::min(offset + 320, count);
+                frame.assign(data + offset, data + end);
                 codec_->OutputData(frame);
                 last_output_time_ = std::chrono::steady_clock::now();
             }
+            if (reminder && offset >= count) reminder->complete.store(true);
             local_playing_.compare_exchange_strong(task->local_token, 0);
         } else {
             codec_->OutputData(task->pcm);

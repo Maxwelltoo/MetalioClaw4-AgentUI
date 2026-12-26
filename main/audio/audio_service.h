@@ -2,6 +2,7 @@
 #define AUDIO_SERVICE_H
 
 #include <memory>
+#include <cstdlib>
 #include <deque>
 #include <condition_variable>
 #include <chrono>
@@ -78,6 +79,15 @@ enum AudioTaskType {
     kAudioTaskTypeDecodeToPlaybackQueue,
 };
 
+// The output task may still be finishing a frame when the media request
+// returns. Keep its PCM alive and distinguish a full write from preemption.
+struct ReminderPcm {
+    std::unique_ptr<int16_t, decltype(&std::free)> data{nullptr, &std::free};
+    size_t count = 0;
+    uint32_t token = 0;
+    std::atomic<bool> complete{false};
+};
+
 struct AudioTask {
     AudioTaskType type;
     std::vector<int16_t> pcm;
@@ -85,6 +95,7 @@ struct AudioTask {
     uint32_t network_audio_generation = 0;
     uint8_t playback_gain_percent = 100;
     uint32_t local_token = 0;
+    std::shared_ptr<ReminderPcm> reminder;
     std::function<void(std::unique_ptr<AudioStreamPacket>)> on_encoded;
 };
 
@@ -168,7 +179,9 @@ public:
     }
     bool LocalWakeAvailable() const { return LocalInputAvailable() && wake_word_initialized_; }
     void SignalLocalInput() { xEventGroupSetBits(event_group_, AS_EVENT_LOCAL_INPUT); }
-    bool PlayLocalPcm(std::vector<int16_t>&& samples);
+    bool PlayLocalPcm(std::vector<int16_t>&& samples, std::shared_ptr<ReminderPcm> reminder = {});
+    bool LocalPlaying(uint32_t token) const { return token && local_playing_.load() == token; }
+    void CancelLocalPlayback(uint32_t token) { local_playing_.compare_exchange_strong(token, 0); }
     void CancelLocalPlayback() { local_playing_.store(0); }
     bool LocalPlaying() const { return local_playing_.load() != 0; }
 
@@ -216,7 +229,7 @@ private:
     std::mutex input_route_mutex_;
     bool wake_word_requested_ = false;
     bool voice_processing_requested_ = false;
-    bool external_recording_active_ = false;
+    std::atomic<bool> external_recording_active_{false};
     std::atomic<bool> external_playback_active_{false};
     // For server AEC
     std::deque<uint32_t> timestamp_queue_;

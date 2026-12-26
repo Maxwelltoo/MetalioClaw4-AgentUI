@@ -35,7 +35,7 @@ int16_t MediaClamp(int32_t value) {
 }
 
 void MediaSensors(media::Vector& tilt, uint8_t& flags) {
-    flags = MediaAutoFlags() & 3;
+    flags = (MediaAutoFlags() & 3) | ReminderFlags() | 64;
     Sc7a20Sample acceleration{};
     if (Sc7a20MotionService::GetInstance().ReadAcceleration(&acceleration)) {
         tilt.valid = true;
@@ -68,9 +68,9 @@ bool MediaStill(uint32_t generation) {
            !StandbyView::IsActive() && !StandbyView::IsScreenOff();
 }
 
-bool MediaUpload(const Link& link, const media::Request& request, uint8_t result,
-                 uint8_t* data, size_t bytes, const media::Vector& tilt,
-                 const media::Vector& magnetic, uint32_t generation) {
+bool MediaTransfer(const Link& link, const media::Request& request, uint8_t result,
+                   uint8_t* data, size_t bytes, const media::Vector& tilt,
+                   const media::Vector& magnetic, uint32_t generation, bool download = false) {
     Connection socket;
     if (socket.fd < 0 || !MediaStill(generation)) return false;
     timeval timeout{2, 0};
@@ -88,12 +88,16 @@ bool MediaUpload(const Link& link, const media::Request& request, uint8_t result
     memcpy(aad, challenge, 16);
     memcpy(aad + 16, nonce, 12);
     request_body[0] = 1;
-    request_body[1] = media::kResultOp;
+    request_body[1] = download ? media::kDownloadOp : media::kResultOp;
     request_body[2] = 255; // Battery is not part of the media contract.
     request_body[3] = 0;
     const size_t body_size = media::Result(request_body + 9, request, result,
                                            static_cast<uint32_t>(bytes), tilt, magnetic);
     request_body[8] = static_cast<uint8_t>(body_size);
+    if (download) {
+        request_body[8] = sizeof(request.ticket);
+        memset(request_body + 9 + sizeof(request.ticket), 0, body_size - sizeof(request.ticket));
+    }
     size_t encrypted = 0;
     uint8_t packet[144 + 28]{};
     if (psa_aead_encrypt(link.key, PSA_ALG_GCM, nonce, sizeof(nonce), challenge, 16,
@@ -102,9 +106,31 @@ bool MediaUpload(const Link& link, const media::Request& request, uint8_t result
     memcpy(packet, nonce, 12);
     if (!socket.Transfer(packet, sizeof(packet), true)) return false;
 
+    constexpr size_t block = 4096;
+    static EXT_RAM_BSS_ATTR uint8_t encrypted_block[block + 28];
+    if (download) {
+        const auto deadline = esp_timer_get_time() + 10000000;
+        auto receive = [&](uint32_t sequence, uint8_t* dst, size_t count) {
+            if (MediaCaptureCancelled() || esp_timer_get_time() >= deadline ||
+                !socket.Transfer(encrypted_block, count + 28)) return false;
+            uint8_t block_aad[33];
+            memcpy(block_aad, aad, sizeof(aad));
+            block_aad[28] = 'R';
+            uint32_t be = htonl(sequence);
+            memcpy(block_aad + 29, &be, sizeof(be));
+            size_t n = 0;
+            return psa_aead_decrypt(link.key, PSA_ALG_GCM, encrypted_block, 12, block_aad,
+                                    sizeof(block_aad), encrypted_block + 12, count + 16,
+                                    dst, count, &n) == PSA_SUCCESS && n == count;
+        };
+        uint32_t amount = 0;
+        if (!receive(0, reinterpret_cast<uint8_t*>(&amount), sizeof(amount)) ||
+            ntohl(amount) != request.amount) return false;
+        for (size_t at = 0; at < bytes; at += block)
+            if (!receive(1 + at / block, data + at, std::min(block, bytes - at))) return false;
+        return !MediaCaptureCancelled();
+    }
     if (!result && bytes) {
-        constexpr size_t block = 4096;
-        static EXT_RAM_BSS_ATTR uint8_t encrypted_block[block + 28];
         for (size_t at = 0, sequence = 0; at < bytes; at += block, ++sequence) {
             if (!MediaStill(generation) || MediaUiCancelled()) return false;
             const size_t count = std::min(block, bytes - at);
@@ -186,13 +212,15 @@ void MediaTask(void*) {
             tilt = {};
             MediaSensors(tilt, flags);
             media_stage = "report";
-            if (!MediaUpload(link, request, magnetic.valid ? 0 : 4, nullptr, 0, tilt, magnetic, generation))
+            if (!MediaTransfer(link, request, magnetic.valid ? 0 : 4, nullptr, 0, tilt, magnetic, generation))
                 ESP_LOGW("media_health", "sensor report not acknowledged");
             else if (esp_timer_get_time() < active_until)
                 delay_ms = 1000;
             media_stage = "release";
             continue;
         }
+        const bool reminder = request.kind == 4 || request.kind == 5;
+        if (reminder) tilt = {};
         const bool photo = request.kind == 1;
         if (photo) {
             PhotoTraceReset();
@@ -206,8 +234,28 @@ void MediaTask(void*) {
         };
         const int permission = AwaitMediaPermission(request.kind, request.seconds);
         if (permission != 0) {
-            if (MediaUpload(link, request, static_cast<uint8_t>(permission), nullptr, 0, tilt, magnetic, generation))
+            if (MediaTransfer(link, request, static_cast<uint8_t>(permission), nullptr, 0, tilt, magnetic, generation))
                 refresh();
+            continue;
+        }
+        if (reminder) {
+            media_stage = "download";
+            media_generation.store(generation, std::memory_order_release);
+            const size_t bytes = request.kind == 4 ? request.amount : 0;
+            auto* pcm = bytes ? static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+            int status = 4;
+            if ((!bytes || pcm) && MediaTransfer(link, request, 0, pcm, bytes, {}, {}, generation, true)) {
+                media_stage = "output";
+                status = bytes ? PlayReminder(pcm, bytes, MediaCaptureCancelled)
+                               : VibrateReminder(request.amount, MediaCaptureCancelled);
+            } else if (MediaCaptureCancelled()) status = 2;
+            if (pcm) {
+                memset(pcm, 0, bytes);
+                heap_caps_free(pcm);
+            }
+            FinishMediaUi();
+            media_stage = "report";
+            if (MediaTransfer(link, request, status, nullptr, 0, {}, {}, generation)) refresh();
             continue;
         }
         if (photo) PhotoTrace("allowed");
@@ -236,7 +284,7 @@ void MediaTask(void*) {
         }
         if (status == 0 && !request.ValidSize(written)) status = 4;
         if (photo && status == 0) PhotoTrace("upload", int(written));
-        if (MediaUpload(link, request, static_cast<uint8_t>(status), data, status == 0 ? written : 0,
+        if (MediaTransfer(link, request, static_cast<uint8_t>(status), data, status == 0 ? written : 0,
                         tilt, magnetic, generation)) {
             if (photo && status == 0) PhotoTrace("done");
             refresh();
