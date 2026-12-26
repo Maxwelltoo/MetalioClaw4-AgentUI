@@ -16,6 +16,8 @@ public:
     using EventSink = std::function<void(const Event&)>;
 
     CaptureBackend();
+    enum class Mode { Interactive, Remote };
+    explicit CaptureBackend(Mode mode);
     ~CaptureBackend();
 
     void SetEventSink(EventSink sink);
