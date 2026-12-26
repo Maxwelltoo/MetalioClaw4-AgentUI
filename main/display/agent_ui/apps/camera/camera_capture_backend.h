@@ -23,6 +23,7 @@ public:
     void SetEventSink(EventSink sink);
     bool PrepareBuffers();
     void Start(uint32_t generation);
+    std::shared_ptr<const PreviewFrame> TakeRemote(uint32_t generation, bool (*cancelled)(), void (*shutter)());
     void Stop();
     void Capture();
     void Resume();

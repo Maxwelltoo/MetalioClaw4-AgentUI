@@ -1,6 +1,7 @@
 #include "camera_capture_backend.h"
 #include "camera_image_codec.h"
 #include "remote_exposure.h"
+#include "../../../../terminal_host/photo_trace.h"
 
 #include <algorithm>
 #include <atomic>
@@ -46,6 +47,7 @@ extern "C" i2c_master_bus_handle_t metalio_claw_4_get_i2c_bus();
 
 namespace {
 void PhotoResources(const char* step) {
+    PhotoTrace(step);
     constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     ESP_LOGI("media_photo", "step=%s t_ms=%u internal=%u largest=%u psram=%u largest_ext=%u stack_low=%u",
              step, unsigned(esp_timer_get_time()/1000), unsigned(heap_caps_get_free_size(internal)),
@@ -66,6 +68,8 @@ constexpr int kCameraAreaW = 720;
 constexpr int kCameraAreaH = 526;
 constexpr int kPreviewFrameW = 720;
 constexpr int kPreviewFrameH = 526;
+constexpr int kRemoteWidth = 1280;
+constexpr int kRemoteHeight = 720;
 constexpr int kPreviewSensorW = 720;
 constexpr int kPreviewSensorH = 720;
 constexpr int kPreviewCropOffsetY =
@@ -343,8 +347,11 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
     }
 
     bool remote = false;
+    enum class Shot { Metering, Ready, Triggered, Copied, Failed };
+    std::atomic<Shot> shot{Shot::Metering};
 
     bool PrepareBuffers() {
+        if (remote) return true;  // Remote capture never displays a preview.
         const size_t buffer_alignment = PpaCacheAlignment(MALLOC_CAP_SPIRAM);
         const size_t display_size = PpaAlignedSize(
             MALLOC_CAP_SPIRAM,
@@ -369,8 +376,6 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
                 std::memset(display_buffers[i], 0, display_size);
             }
         }
-        // A remote instance is single-use and never applies effects or enters review.
-        if (remote) return true;
         if (effect_scratch == nullptr) {
             effect_scratch = static_cast<uint8_t*>(heap_caps_malloc(
                 effects::kEffectScratchBytes,
@@ -492,8 +497,8 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
         requested.format = ESP_CAM_SENSOR_PIXFORMAT_RAW10;
         requested.port = ESP_CAM_SENSOR_MIPI_CSI;
         requested.xclk = kCamXclkFreq;
-        requested.width = preview ? kPreviewSensorW : kStillSensorW;
-        requested.height = preview ? kPreviewSensorH : kStillSensorH;
+        requested.width = remote ? kRemoteWidth : (preview ? kPreviewSensorW : kStillSensorW);
+        requested.height = remote ? kRemoteHeight : (preview ? kPreviewSensorH : kStillSensorH);
         requested.fps = 25;
         if (ioctl(fd, VIDIOC_S_SENSOR_FMT, &requested) != 0) {
             ESP_LOGE(kTag, "set %s sensor mode %ux%u failed",
@@ -672,7 +677,7 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
             return ESP_FAIL;
         }
         bool selection_applied = false;
-        if (ConfigureSelection(camera.fd, preview, &selection_applied) != ESP_OK) {
+        if (ConfigureSelection(camera.fd, preview && !remote, &selection_applied) != ESP_OK) {
             close(camera.fd);
             camera.fd = -1;
             return ESP_FAIL;
@@ -694,7 +699,12 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
             camera.fd = -1;
             return ESP_FAIL;
         }
-        if (preview && selection_applied &&
+        if (remote && (camera.width != kRemoteWidth || camera.height != kRemoteHeight)) {
+            close(camera.fd);
+            camera.fd = -1;
+            return ESP_FAIL;
+        }
+        if (!remote && preview && selection_applied &&
             (camera.width != kPreviewFrameW ||
              camera.height != kPreviewFrameH)) {
             ESP_LOGE(kTag, "unexpected preview format %" PRIu32 "x%" PRIu32,
@@ -848,6 +858,58 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
         Emit(std::move(event));
     }
 
+    void RunRemote() {
+        const auto started = esp_timer_get_time();
+        RemoteExposure exposure;
+        int next_log = 0;
+        bool armed = false;
+        PhotoTrace("streaming");
+        while (running.load(std::memory_order_acquire)) {
+            v4l2_buffer buf{};
+            buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            buf.memory = V4L2_MEMORY_MMAP;
+            if (ioctl(camera.fd, VIDIOC_DQBUF, &buf) != 0) break;
+            constexpr size_t bytes = kRemoteWidth * kRemoteHeight * 2;
+            if (!running.load() || buf.index >= static_cast<unsigned>(camera.buffer_count) ||
+                camera.buffer_size[buf.index] < bytes || (buf.bytesused && buf.bytesused < bytes) ||
+                (buf.flags & V4L2_BUF_FLAG_ERROR)) {
+                if (ioctl(camera.fd, VIDIOC_QBUF, &buf) != 0) break;
+                continue;
+            }
+            const auto* src = camera.buffer[buf.index];
+            if (armed) {
+                // One owned frame, same 180 degree orientation as the local preview.
+                auto* copy = static_cast<uint8_t*>(heap_caps_aligned_alloc(
+                    64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                if (copy) {
+                    const auto* pixels = reinterpret_cast<const uint16_t*>(src);
+                    std::reverse_copy(pixels, pixels + bytes/2, reinterpret_cast<uint16_t*>(copy));
+                    auto owner = std::shared_ptr<uint8_t>(copy, [](uint8_t* v){ heap_caps_free(v); });
+                    captured_frame = std::make_shared<PreviewFrame>(PreviewFrame{
+                        .data = copy, .owned_data = std::move(owner), .width = kRemoteWidth,
+                        .height = kRemoteHeight, .buffer_index = -1, .generation = generation.load()});
+                    PhotoTrace("copied");
+                }
+                ioctl(camera.fd, VIDIOC_QBUF, &buf);
+                break;
+            }
+            if (shot.load() == Shot::Metering) {
+                const int ms = int((esp_timer_get_time() - started)/1000);
+                const auto means = PreviewMeans::Sample(src, kRemoteWidth, kRemoteHeight);
+                const bool ready = exposure.Ready(ms, means);
+                if (ms >= next_log || ready) {
+                    PhotoTrace(ready ? "stable" : "meter", means.luma());
+                    next_log = ms + 300;
+                }
+                if (ready) shot.store(Shot::Ready);
+            } else if (shot.load() == Shot::Triggered) {
+                // Discard the in-flight buffer following the shutter callback.
+                armed = true;
+            }
+            if (ioctl(camera.fd, VIDIOC_QBUF, &buf) != 0) break;
+        }
+    }
+
     void RunWorker(uint32_t worker_generation) {
         xSemaphoreTake(worker_slot, portMAX_DELAY);
         // The preview app and remote snapshots share one physical CSI device.
@@ -889,6 +951,9 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
                 if (OpenDevice(true) != ESP_OK) {
                     EmitStatus("Camera device open failed",
                                StatusCode::CameraStartupFailed);
+                } else if (remote) {
+                    RunRemote();
+                    CloseDevice();
                 } else {
                     int64_t stats_window_started_us = esp_timer_get_time();
                     uint32_t dq_window_frames = 0;
@@ -1320,6 +1385,10 @@ struct CaptureBackend::Impl : std::enable_shared_from_this<CaptureBackend::Impl>
             const auto generation = context->generation;
             context.reset();
             owner->RunWorker(generation);
+            if (owner->remote) {
+                PhotoTrace("closed");
+                owner->shot.store(owner->captured_frame ? Shot::Copied : Shot::Failed);
+            }
         }
         context.reset();  // vTaskDelete does not unwind C++ locals.
         vTaskDelete(nullptr);
@@ -1556,6 +1625,26 @@ bool CaptureBackend::WaitForFrame(uint32_t previous, uint32_t timeout_ms,
     return impl_ != nullptr && impl_->frame_sequence.load(std::memory_order_acquire) != previous;
 }
 
+std::shared_ptr<const PreviewFrame> CaptureBackend::TakeRemote(
+        uint32_t generation, bool (*cancelled)(), void (*shutter)()) {
+    if (!impl_ || !impl_->remote) return {};
+    Start(generation);
+    auto deadline = esp_timer_get_time() + 12000000;
+    while (esp_timer_get_time() < deadline && !(cancelled && cancelled())) {
+        const auto state = impl_->shot.load();
+        if (state == Impl::Shot::Failed || !impl_->running.load()) break;
+        if (state == Impl::Shot::Copied) return impl_->captured_frame;
+        if (state == Impl::Shot::Ready) {
+            if (shutter) shutter();
+            impl_->shot.store(Impl::Shot::Triggered);
+            deadline = esp_timer_get_time() + 2500000;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    impl_->running.store(false);
+    return {};
+}
+
 }  // namespace agent_ui::camera
 
 
@@ -1577,70 +1666,7 @@ bool CaptureStillJpeg(uint8_t* out, std::size_t capacity, std::size_t* written,
     camera::CaptureBackend backend(camera::CaptureBackend::Mode::Remote);
     if (!backend.PrepareBuffers()) return false;
     const uint32_t generation = camera_generation.fetch_add(1, std::memory_order_relaxed);
-    // The worker holds one pending buffer until acknowledged. Only this
-    // consumer advances the front buffer, so it stays stable during sampling
-    // and copying. A late event after Stop never references the stack.
-    auto pending = std::make_shared<std::atomic<int>>(-1);
-    backend.SetEventSink([pending, generation](const camera::Event& event) {
-        if (event.generation != generation) return;
-        if (event.status_code == camera::StatusCode::CameraStartupFailed)
-            pending->store(-2, std::memory_order_release);
-        else if (event.type == camera::EventType::PreviewFrameReady && event.frame)
-            pending->store(event.frame->buffer_index, std::memory_order_release);
-    });
-    const int64_t started = esp_timer_get_time();
-    backend.Start(generation);
-    camera::RemoteExposure exposure;
-    int next_log = 0;
-    bool triggered = false;
-    int64_t deadline = started + 8000000;
-    for (;;) {
-        if (cancelled && cancelled()) {
-            backend.Stop();
-            return false;
-        }
-        const int64_t now = esp_timer_get_time();
-        if (now >= deadline) {
-            ESP_LOGW("media_photo", "frame timeout, triggered=%d", int(triggered));
-            backend.Stop();
-            return false;
-        }
-        const int index = pending->exchange(-1, std::memory_order_acquire);
-        if (index == -2) {
-            backend.Stop();
-            return false;
-        }
-        if (index < 0) {
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
-        }
-        backend.AcknowledgeFrame(generation, index);
-        if (triggered) break;
-        deadline = std::min<int64_t>(started + 11500000, now + 1500000);
-        const auto preview = backend.CurrentFrame(generation);
-        if (!preview || !preview->data || preview->width <= 0 || preview->height <= 0) continue;
-        const int elapsed = int((now - started) / 1000);
-        const auto means = camera::PreviewMeans::Sample(preview->data, preview->width, preview->height);
-        const bool ready = exposure.Ready(elapsed, means);
-        if (elapsed >= next_log || ready) {
-            ESP_LOGI("media_photo", "ms=%d rgb=%d,%d,%d y=%d ready=%d", elapsed,
-                     means.r, means.g, means.b, means.luma(), int(ready));
-            next_log = elapsed + 500;
-        }
-        if (!ready) continue;
-        if (cancelled && cancelled()) {
-            backend.Stop();
-            return false;
-        }
-        if (shutter) shutter();
-        // Discard a preview already submitted during metering or the callback.
-        const int stale = pending->exchange(-1, std::memory_order_acquire);
-        if (stale >= 0) backend.AcknowledgeFrame(generation, stale);
-        triggered = true;
-        deadline = esp_timer_get_time() + 1500000;
-    }
-    const auto frame = backend.CopyCurrentFrame(generation);
-    backend.Stop();
+    const auto frame = backend.TakeRemote(generation, cancelled, shutter);
     if (!frame || !frame->data) {
         ESP_LOGE("media_photo", "frame copy failed");
         return false;
@@ -1649,7 +1675,7 @@ bool CaptureStillJpeg(uint8_t* out, std::size_t capacity, std::size_t* written,
     std::vector<uint8_t> jpeg;
     const bool encoded = camera::codec::EncodeRgb565(
         frame->data, static_cast<std::size_t>(frame->width) * frame->height * 2,
-        static_cast<uint16_t>(frame->width), static_cast<uint16_t>(frame->height), 82, jpeg);
+        static_cast<uint16_t>(frame->width), static_cast<uint16_t>(frame->height), 76, jpeg);
     PhotoResources("encoded");
     if (!encoded || jpeg.empty() || jpeg.size() > capacity) {
         ESP_LOGE("media_photo", "JPEG failed or out of bounds (%u/%u)",
