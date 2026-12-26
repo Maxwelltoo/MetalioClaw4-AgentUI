@@ -28,7 +28,7 @@ TAIPEI_MINUTES = 8 * 60  # Device wall time, independent of NAS process timezone
 OK, UNAVAILABLE, DENIED, EMPTY, BUSY = range(5)
 STATUS = ('ok', 'unavailable', 'denied', 'empty', 'busy')
 FIELDS = ('cpu', 'memory', 'vol1', 'vol2', 'hours', 'running', 'total', 'unhealthy', 'failed', 'jobs')
-OPS = ('status', 'device.info', 'battery.read', 'session.recv', 'session.send', 'tilt.read', *capture.DEVICE_REQUESTS)
+OPS = ('status', 'health', 'device.info', 'battery.read', 'session.recv', 'session.send', 'tilt.read', *capture.DEVICE_REQUESTS)
 QUEUE_LIMIT = 16
 CONFIG = Path.home() / '.config/metalio'
 
@@ -95,6 +95,8 @@ def read_exact(conn, size, deadline):
 
 class Service:
     def __init__(self, key, sampler=collect, *, media=None):
+        from health import Health
+        self.health = Health()
         self.capture = capture.Broker(media)
         self.cipher = AESGCM(key)
         self.lock = threading.Lock()
@@ -166,9 +168,11 @@ class Service:
         version, op, level, charging, width, height, size = struct.unpack_from('!BBBBHHB', request)
         payload = request[9:9+size]
         if (version != 1 or (op > 6 and op not in (CLOCK, 10, capture.POLL)) or (level > 100 and level != 255) or charging > 1 or
-                size > 128 or any(request[9+size:]) or (op not in (3,5,6,10,capture.POLL) and size)):
+                size > 128 or any(request[9+size:]) or (op not in (0,1,3,5,6,10,capture.POLL) and size)):
             return DENIED, b''
         if op == capture.POLL and (size != capture.POLL_BODY.size or payload[0] & ~127):
+            return DENIED, b''
+        if op in (0, 1) and size and not self.health.ingest(payload):
             return DENIED, b''
         panel = None
         if op == 5:
@@ -288,6 +292,8 @@ class Service:
             return {'status':'denied'}
         if op not in OPS or cmd.get('session', 'default') != 'default':
             return {'status': 'denied'}
+        if op == 'health':
+            return self.health.read()
         if op in capture.DEVICE_REQUESTS or op == 'tilt.read':
             allowed = {'op', 'session'}
             if op == 'audio.record':

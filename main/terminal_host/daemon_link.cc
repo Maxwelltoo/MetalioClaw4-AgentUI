@@ -30,6 +30,7 @@
 #include "media_protocol.h"
 #include "photo_trace.h"
 #include "playback_driver.h"
+#include "health_wire.h"
 #include "media_ui.h"
 #include "agent_ui/apps/external_apps/external_magnetic_service.h"
 #include "boards/metalio-claw-4/sc7a20_motion.h"
@@ -106,6 +107,9 @@ struct Link {
     }
 };
 struct VoiceJob;
+std::atomic<const char*> media_stage{"startup"};
+std::atomic<uint32_t> media_last_ok{0};
+bool telemetry = true; // Only accessed by the LAN worker on its own heartbeats.
 struct Connection;
 bool VoiceExchange(Connection&,const Link&,VoiceJob&,const uint8_t*);
 struct Connection {
@@ -165,6 +169,10 @@ struct Connection {
             if (job->cancelled || esp_timer_get_time() >= job->deadline) return false;
             req[8] = job->len;
             memcpy(req+9, job->message, job->len);
+        } else if ((op == 0 || op == 1) && telemetry) {
+            const uint32_t last = media_last_ok.load();
+            req[8] = HealthSample(req+9, last ? uint32_t(esp_timer_get_time()/1000000)-last : UINT32_MAX,
+                                  media_stage.load(), b);
         }
         size_t n = 0;
         if (psa_aead_encrypt(link.key, PSA_ALG_GCM, wire, 12, aad, 16, req, sizeof(req), wire+12, 160, &n) != PSA_SUCCESS || n != 160) return false;
@@ -257,10 +265,13 @@ void Run(void*) {
     int64_t next = 0, notices_next = 0;
     clock_sync::Schedule sync;
     uint32_t last_ip = 0;
+    int64_t outage = -1;
+    bool lost_wifi = false;
     for (;;) {
         CheckMediaHealth();
         auto r = revision.load();
         if (loaded != r) {
+            telemetry = true;
             link.Load(); loaded=r; next=0; notices_next=0; sync.Reset();
             last_reply=0; failed=false; paired=link.configured;
         }
@@ -269,6 +280,11 @@ void Run(void*) {
         Job* job = pending.exchange(nullptr);
         auto now = esp_timer_get_time();
         const uint32_t ip = station->load();
+        if (last_ip != ip) {
+            telemetry = true;
+            if (!ip) { lost_wifi = true; HealthEvent(kHealthWifiDown, 0); }
+            else if (lost_wifi) { lost_wifi = false; HealthEvent(kHealthWifiUp, 0); }
+        }
         if (last_ip != ip) { PublishNotices({}, r, ip); sync.Reset(); next = 0; notices_next = 0; last_ip = ip; last_reply=0; failed=false; }
         bool online = link.configured && ip && !StandbyView::IsScreenOff();
         if (online && (job || now >= next)) {
@@ -279,7 +295,14 @@ void Run(void*) {
                 last_reply=1u+unsigned(esp_timer_get_time()/1000000);
                 failed=false; sync.connected=true;
             } else if (!job) failed=true;
-            if (!valid && !job) sync.Reset();
+            if (!job && valid && reply[2] == 2) telemetry = false;
+            if (!valid && !job) {
+                sync.Reset();
+                if (outage < 0) { outage = now; HealthEvent(kHealthLanFailure, op); }
+            } else if (valid && outage >= 0) {
+                HealthEvent(kHealthLanRecovery, (now - outage) / 1000000);
+                outage = -1;
+            }
             if (job) {
                 if (valid) Complete(*job, reply);
                 // A tail receipt has four separators. Plain window polls must not

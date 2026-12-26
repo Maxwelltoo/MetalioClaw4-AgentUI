@@ -10,9 +10,6 @@
 #include "freertos/task.h"
 
 TaskHandle_t media_worker = nullptr;
-// Read from the independent LAN task even when the media worker stalls.
-std::atomic<const char*> media_stage{"startup"};
-std::atomic<uint32_t> media_last_ok{0};
 void CheckMediaHealth() {
     static uint32_t last_check = 0;
     const uint32_t now = esp_timer_get_time() / 1000000;
@@ -20,7 +17,14 @@ void CheckMediaHealth() {
     last_check = now;
     if (!station || !station->load() || StandbyView::IsActive() || StandbyView::IsScreenOff()) return;
     const auto age = now - media_last_ok.load();
-    if (age >= 15) ESP_LOGW("media_health", "stage=%s poll_age=%u", media_stage.load(), unsigned(age));
+    static bool stale = false;
+    const auto stage = health_detail::Stage(media_stage.load());
+    const bool overdue = age >= 60 || (age >= 15 && stage <= 7);
+    if (overdue && !stale) {
+        HealthEvent(kHealthMediaStale, age);
+        ESP_LOGW("media_health", "stage=%s poll_age=%u", media_stage.load(), unsigned(age));
+    }
+    stale = overdue;
 }
 std::atomic<uint32_t> media_generation{0};
 uint8_t media_owner{};
@@ -249,6 +253,7 @@ void MediaTask(void*) {
                 status = bytes ? PlayReminder(pcm, bytes, MediaCaptureCancelled)
                                : VibrateReminder(request.amount, MediaCaptureCancelled);
             } else if (MediaCaptureCancelled()) status = 2;
+            if (status == 4) HealthEvent(bytes ? kHealthPlaybackFailure : kHealthMediaFailure, request.kind);
             if (pcm) {
                 memset(pcm, 0, bytes);
                 heap_caps_free(pcm);
@@ -283,12 +288,14 @@ void MediaTask(void*) {
             magnetic = photo_magnetic;
         }
         if (status == 0 && !request.ValidSize(written)) status = 4;
+        if (status == 4) HealthEvent(photo ? kHealthCameraFailure : kHealthMediaFailure, request.kind);
+        media_stage = "upload";
         if (photo && status == 0) PhotoTrace("upload", int(written));
         if (MediaTransfer(link, request, static_cast<uint8_t>(status), data, status == 0 ? written : 0,
                         tilt, magnetic, generation)) {
             if (photo && status == 0) PhotoTrace("done");
             refresh();
-        }
+        } else if (MediaStill(generation)) HealthEvent(kHealthMediaFailure, request.kind);
         FinishMediaUi();
         if (data) {
             memset(data, 0, capacity);
