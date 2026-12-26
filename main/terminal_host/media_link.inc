@@ -41,7 +41,8 @@ bool MediaMagnetic(media::Vector& magnetic) {
     auto* service = MagneticService::Existing();
     if (service == nullptr || !service->Available()) return false;
     metalio_app_magnetic_sample_ex_t sample{};
-    if (service->Read(&media_owner, &sample) != 0 || !sample.valid || sample.overflow) return false;
+    if (service->Read(&media_owner, &sample) != 0 || !sample.valid || sample.overflow ||
+        static_cast<uint32_t>(esp_timer_get_time() / 1000) - sample.timestamp_ms > 100) return false;
     magnetic.valid = true;
     // Protocol units are 0.1 uT, exactly 100 nT per LSB.
     magnetic.x = MediaClamp(sample.x_nanotesla / 100);
@@ -53,7 +54,7 @@ bool MediaMagnetic(media::Vector& magnetic) {
 bool MediaStill(uint32_t generation) {
     return paired.load(std::memory_order_acquire) && station && station->load() &&
            revision.load() == generation &&
-           !StandbyView::IsScreenOff();
+           !StandbyView::IsActive() && !StandbyView::IsScreenOff();
 }
 
 bool MediaUpload(const Link& link, const media::Request& request, uint8_t result,
@@ -135,19 +136,29 @@ void MediaTask(void*) {
         uint8_t flags = 0;
         MediaSensors(tilt, flags);
         uint8_t poll_body[media::kPollBytes]{};
-        media::Poll(poll_body, flags, static_cast<uint8_t>(generation), tilt, magnetic.valid);
+        media::Poll(poll_body, flags, static_cast<uint8_t>(generation), tilt, (flags & 8) != 0);
         Job poll{};
         poll.op = media::kPollOp;
         poll.len = sizeof(poll_body);
         poll.deadline = esp_timer_get_time() + 4000000;
         memcpy(poll.message, poll_body, sizeof(poll_body));
-        uint8_t reply[3077]{};
+        uint8_t reply[144]{};
         if (!Connection().Exchange(link, media::kPollOp, &poll, reply)) continue;
         media::Request request{};
-        if (!media::Parse(*reinterpret_cast<const uint8_t (*)[144]>(reply), request) || !request.kind) continue;
+        if (!media::Parse(reply, request) || !request.kind) continue;
+        struct MagneticLease {
+            ~MagneticLease() {
+                if (auto* service = MagneticService::Existing()) service->UnloadOwner(&media_owner);
+            }
+        } lease;
         if (request.kind == 3) {
-            if (MediaMagnetic(magnetic)) MediaUpload(link, request, 0, nullptr, 0, tilt, magnetic, generation);
-            else MediaUpload(link, request, 4, nullptr, 0, tilt, magnetic, generation);
+            // The first read starts the sensor asynchronously.
+            const auto deadline = esp_timer_get_time() + 350000;
+            while (MediaStill(generation) && !MediaMagnetic(magnetic) && esp_timer_get_time() < deadline)
+                vTaskDelay(pdMS_TO_TICKS(10));
+            tilt = {};
+            MediaSensors(tilt, flags);
+            MediaUpload(link, request, magnetic.valid ? 0 : 4, nullptr, 0, tilt, magnetic, generation);
             continue;
         }
         const int permission = AwaitMediaPermission(request.kind, request.seconds);
@@ -155,18 +166,32 @@ void MediaTask(void*) {
             MediaUpload(link, request, static_cast<uint8_t>(permission), nullptr, 0, tilt, magnetic, generation);
             continue;
         }
-        MediaMagnetic(magnetic);
+        // CaptureStillJpeg invokes the callback synchronously on this single worker.
+        static media::Vector photo_tilt{}, photo_magnetic{};
+        photo_tilt = {};
+        photo_magnetic = {};
+        tilt = {};
+        if (request.kind == 1) MediaMagnetic(magnetic);  // Warm up during camera startup.
+        else MediaSensors(tilt, flags);
         const size_t capacity = request.Capacity();
         auto* data = static_cast<uint8_t*>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         size_t written = 0;
         media_generation.store(generation, std::memory_order_release);
         int status = data ? CaptureMedia(request.kind, request.seconds, data, capacity, &written,
                                          MediaCaptureCancelled,
-                                         [] { /* UI indicator already painted by Await. */ }) : 4;
-        FinishMediaUi();
+                                         [] {
+                                             uint8_t ignored = 0;
+                                             MediaSensors(photo_tilt, ignored);
+                                             MediaMagnetic(photo_magnetic);
+                                         }) : 4;
+        if (request.kind == 1) {
+            tilt = photo_tilt;
+            magnetic = photo_magnetic;
+        }
         if (status == 0 && !request.ValidSize(written)) status = 4;
         MediaUpload(link, request, static_cast<uint8_t>(status), data, status == 0 ? written : 0,
                     tilt, magnetic, generation);
+        FinishMediaUi();
         if (data) {
             memset(data, 0, capacity);
             heap_caps_free(data);

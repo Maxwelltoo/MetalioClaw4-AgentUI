@@ -153,8 +153,10 @@ struct Connection {
             timeout = {op == 10 ? 16 : 15, 0};
             if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return false;
         }
-        // Only this worker uses the two fixed PSRAM buffers.
-        static EXT_RAM_BSS_ATTR uint8_t packet[3077+28];
+        // Large replies belong to the LAN worker. Short exchanges also run on the media task.
+        static EXT_RAM_BSS_ATTR uint8_t large_packet[3077+28];
+        uint8_t short_packet[144+28];
+        auto* packet = large ? large_packet : short_packet;
         size_t size = large ? 3077 : 144;
         if (!Transfer(packet, size+28)) return false;
         return psa_aead_decrypt(link.key, PSA_ALG_GCM, packet, 12, aad, sizeof(aad), packet+12, size+16, data, size, &n) == PSA_SUCCESS &&
