@@ -28,7 +28,8 @@ DEVICE_REQUESTS = {'camera.capture': 1, 'audio.record': 2, 'magnetic.read': 3}
 RESULTS = ('ok', 'denied', 'cancelled', 'busy', 'failed', 'expired')
 FRESH, QUEUE, EXECUTION = 10, 8, 45
 MAGNETIC_EXECUTION = 6  # No permission dialog or media payload for a sensor snapshot.
-CLIENT_TIMEOUT = QUEUE + EXECUTION + 3
+PLAY_EXECUTION = 70  # Consent (15s), connection and download, 30s audio, final receipt.
+CLIENT_TIMEOUT = QUEUE + max(EXECUTION, PLAY_EXECUTION) + 3
 MAX_JPEG = 524288
 MAX_FILES, TTL = 8, 600
 MEDIA_NAME = re.compile(r'[0-9a-f]{32}\.(jpg|wav)')
@@ -286,7 +287,7 @@ class Broker:
                 elif job.disconnected():
                     self._finish(job, 'cancelled')
                 else:
-                    duration = MAGNETIC_EXECUTION if job.kind == 3 else EXECUTION
+                    duration = {3: MAGNETIC_EXECUTION, 4: PLAY_EXECUTION}.get(job.kind, EXECUTION)
                     job.state, job.deadline = 'sent', now + duration
                     body = JOB_BODY.pack(job.ticket, job.kind, job.seconds)
                     return body + struct.pack('!I', job.amount) if job.kind in (4, 5) else body

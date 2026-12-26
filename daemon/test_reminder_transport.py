@@ -73,6 +73,9 @@ class Reminders(unittest.TestCase):
             cmd = dict(op='audio.play',pcm=base64.b64encode(pcm).decode()) if pcm else dict(op='motor.vibrate',ms=300)
             client,job = self.request(cmd)
             self.assertEqual(job[8:],struct.pack('!BBI',4 if pcm else 5,(len(pcm)+31999)//32000,len(pcm) or 300))
+            if pcm:
+                self.assertGreater(self.b.job.deadline - time.monotonic(), 15 + 10 + 30 + 3)
+                self.assertGreater(capture.CLIENT_TIMEOUT, capture.QUEUE + capture.PLAY_EXECUTION)
             self.download(job[:8],pcm)
             self.report(client,job,0,'ok')
 
