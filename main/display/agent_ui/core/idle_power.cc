@@ -163,26 +163,24 @@ void IdlePower::Tick() {
         auto& board = Board::GetInstance();
         BatterySnapshot battery{};
         int battery_level = 0;
-        bool charging = false;
+        bool connected = false;
         bool has_battery = false;
         if (board.SupportsCachedBatterySnapshot()) {
-            const bool has_snapshot = board.GetBatterySnapshot(battery);
-            has_battery = has_snapshot && battery.fresh;
-            if (has_battery) {
-                battery_level = battery.level;
-                charging = battery.charging;
-            } else if (battery.has_data) {
-                charging = battery.charging;
-            }
+            // The home animation announces cable insertion, not a change in
+            // net current. Skip unknown input samples to avoid false edges.
+            has_battery = board.GetBatterySnapshot(battery) && battery.fresh &&
+                          battery.external_power_valid;
+            battery_level = battery.level;
+            connected = battery.external_power;
         } else {
             bool discharging = false;
             has_battery = board.GetBatteryLevel(
-                battery_level, charging, discharging);
+                battery_level, connected, discharging);
         }
         if (home_callbacks_.update_battery) {
             home_callbacks_.update_battery(has_battery,
                                            has_battery ? battery_level : 0,
-                                           charging);
+                                           connected);
         }
     }
 

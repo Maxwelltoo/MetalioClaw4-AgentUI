@@ -231,9 +231,9 @@ private:
         }
 
         reading.level = level;
-        reading.charging = board->charger_input_debouncer_.initialized()
-                               ? board->charger_input_debouncer_.present()
-                               : charging;
+        // The gauge reports net battery current and retains the last direction
+        // on transient read failures. USB can be charging with VBUS class 0.
+        reading.charging = charging;
         reading.discharging = discharging;
         reading.voltage_mv = voltage_mv;
         reading.current_ma = current_ma;
