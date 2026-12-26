@@ -1,6 +1,6 @@
 """One paired device, one short-lived capture request. Never log media or tickets."""
 from dataclasses import dataclass
-import math
+from orientation import estimate, measure_tilt as tilt
 import os
 from pathlib import Path
 import re
@@ -28,16 +28,6 @@ CLIENT_TIMEOUT = QUEUE + EXECUTION + 3
 MAX_JPEG = 524288
 MAX_FILES, TTL = 8, 600
 MEDIA_NAME = re.compile(r'[0-9a-f]{32}\.(jpg|wav)')
-
-
-def tilt(x, y, z):
-    """Static gravity estimate in sensor coordinates. Yaw is unobservable."""
-    if not 700 <= math.hypot(x, y, z) <= 1300:
-        return None
-    return dict(frame='sensor', x_mg=x, y_mg=y, z_mg=z,
-                pitch_deg=round(math.degrees(math.atan2(-x, math.hypot(y, z))), 1),
-                roll_deg=round(math.degrees(math.atan2(y, z)), 1) if y or z else None,
-                yaw_deg=None)
 
 
 def magnetic(raw):
@@ -125,8 +115,9 @@ class Job:
 
 
 class Broker:
-    def __init__(self, files=None):
+    def __init__(self, files=None, profile=None):
         self.files = files
+        self.profile = profile
         self.cv = threading.Condition()
         self.job = None
         self.last_poll = None
@@ -187,9 +178,11 @@ class Broker:
     def poll(self, payload):
         flags, session, x, y, z = POLL_BODY.unpack(payload)
         with self.cv:
-            self.last_poll = now = time.monotonic()
+            now = time.monotonic()
+            prior = self.tilt if self.session == session and self._fresh(now) else None
+            self.last_poll = now
             self.session, self.flags = session, flags
-            self.tilt = tilt(x, y, z) if flags & 4 else None
+            self.tilt = tilt(x, y, z, self.profile, prior) if flags & 4 else None
             job = self.job
             if job is not None and job.state == 'queued':
                 if job.session != session or (job.kind == 3 and not flags & 8):
@@ -240,11 +233,11 @@ class Broker:
             if result:
                 self._finish(job, RESULTS[result])
                 return True
-            sensors = dict(tilt=tilt(x, y, z) if valid else None,
+            prior = self.tilt if self.session == job.session and self._fresh(time.monotonic()) else None
+            sensors = dict(tilt=tilt(x, y, z, self.profile, prior) if valid else None,
                            magnetic=magnetic(extra) if extra else None)
-            if sensors['tilt'] and sensors['magnetic']:
-                from orientation import estimate
-                sensors['orientation'] = estimate(sensors['tilt'], sensors['magnetic'])
+            if kind in (1, 3):
+                sensors['orientation'] = estimate(sensors['tilt'], sensors['magnetic'], self.profile)
             if kind == 3:
                 self._finish(job, 'ok', **sensors)
                 return True

@@ -84,7 +84,15 @@ Unix socket 位于 `$XDG_RUNTIME_DIR/metalio/control.sock`，未设置环境变�
 | 11 | `flags u8, session u8, x/y/z int16`（mg，大端） | 空或票据、kind、秒数 |
 | 12 | 票据、kind、结果、大小、倾角与三轴；成功磁场可附三轴 | 4 字节确认值 |
 
-操作码 11 由解锁设备主动轮询。flags bit0/bit1 分别声明相机/录音允许自动执行，bit2 表示倾角有效，bit3 表示磁力计可用；session 在锁屏、重配对或断网后更换，服务端会丢弃跨 session 的排队任务。kind 1 是拍照、kind 2 是录音、kind 3 是按需磁场读取。拍照和录音需要设备按策略确认，服务端不替代确认；磁场读取不弹窗。服务端最多等待派发 8 秒，派发后最多 45 秒。成功介质写入私有临时目录，自动清理；失败、取消、过期或设备断开不补采。
+操作码 11 由解锁设备主动轮询。flags bit0/bit1 分别声明相机/录音允许自动执行，bit2 表示倾角有效，bit3 表示磁力计可用；session 在锁屏、重配对或断网后更换，服务端会丢弃跨 session 的排队任务。kind 1 是拍照、kind 2 是录音、kind 3 是按需磁场读取。拍照和录音需要设备按策略确认，服务端不替代确认；磁场读取不弹窗。服务端最多等待派发 8 秒，派发后磁场读取最多 6 秒，拍照和录音最多 45 秒。成功介质写入私有临时目录，自动清理；失败、取消、过期或设备断开不补采。
+
+### 单设备姿态校准
+
+主服务启动时读取 `~/.config/metalio/orientation.json`，由服务用户持有，权限 0600。每台板独立测量，`schema` 为 `sc7a20-qmc6309-v1`，`bias_mg`、`gain`、`magnetic_bias_uT` 为三轴数组，`field_uT` 为球面半径。缺失、无效或早于配对密钥的配置回退至原始传感器坐标。换板时移除旧配置，重新标定并重启主服务。停用时移走此配置并重启。
+
+`tilt.read` 保留原始 `x_mg/y_mg/z_mg`。有配置时 `corrected_mg` 按右、上、屏幕向外排列，先减偏置再乘增益。`screen_inclination_deg` 从朝上 0° 到竖直 90°、朝下 180°。`pitch_deg` 和 `roll_deg` 沿用 atan2(-x,hypot(y,z))、atan2(y,z)，后者在接近奇异姿态时为空。`tilt_quality` 的 `single_sample` 表示缺少近期参照，`consistent`、`changed` 按同会话 10 秒内参考向量差是否超过 100 mg 区分，不能证明曝光时静止。模长偏离 1 g 超过 90 mg 时 `acceleration_suspect` 不给角度，超出 700–1300 mg 时不提供倾角样本。
+
+`camera.capture` 和 `magnetic.read` 的 `orientation` 使用设备随结果发来的快照。缺磁场仍可返回倾角，缺加速度不回填旧姿态。`accel_calibrated` 仅表示六面校正，整体 `calibrated` 仍为 false。`magnetic_strength_uT` 保留原始模长，`debiased_strength_uT` 仅用于干扰检查，偏离参考值超过 20% 标记 `field_anomaly`。无异常也不能验证磁北，航向和偏航均为空。屏幕姿态不能直接解释为相机光轴。
 
 仅操作码 1 触发采集。成功缓存 10 秒，故障退避 2 秒，并发采集返回 busy，首次请求最长等待采集约 9 秒。客户端建议读取超时至少 12 秒。最多 8 个 TCP 和 4 个本地并发请求，超限断开。设备无法指定命令、文件或采集参数。
 

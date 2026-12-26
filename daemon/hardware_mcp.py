@@ -61,7 +61,7 @@ async def battery_read() -> dict[str, object]:
 
 @server.tool(annotations=readonly)
 async def tilt_read() -> dict[str, object]:
-    """Read recent gravity-based pitch and roll in sensor coordinates when still. No heading."""
+    """Read raw mg and static tilt. With a board profile, screen_inclination_deg runs from 0 face up to 180 face down. Check tilt_quality. No heading."""
     return await query('tilt.read')
 
 
@@ -92,6 +92,7 @@ def jpeg_content(path):
 async def camera_capture(include_image: StrictBool = False) -> CallToolResult:
     """Request one real photo. Device may ask for consent. Returns a temporary NAS path.
 
+    Optional orientation describes screen tilt near shutter, never lens direction. Check tilt_quality.
     Set include_image only to return the original JPEG to the MCP client too. Do not retry automatically.
     """
     reply = await query('camera.capture')

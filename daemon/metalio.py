@@ -362,7 +362,9 @@ def serve():
     address, key = configuration()
     path = socket_path()
     media = capture.MediaFiles(path.parent / 'captures')
+    from orientation import load_profile
     service = Service(key, media=media)
+    service.capture.profile = load_profile(CONFIG)
     base = Path(__file__).resolve().parent
     sys.path.insert(0, str(base))
     from sources import registry
