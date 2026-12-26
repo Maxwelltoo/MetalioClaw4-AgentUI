@@ -16,6 +16,9 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include <fcntl.h>
+#include <cerrno>
+#include "esp_log.h"
 #include "nvs.h"
 #include "psa/crypto.h"
 #include <new>
@@ -24,6 +27,7 @@
 #include <string>
 #include "voice_audio.h"
 #include "media_driver.h"
+#include "media_protocol.h"
 #include "media_protocol.h"
 #include "media_ui.h"
 #include "agent_ui/apps/external_apps/external_magnetic_service.h"
@@ -107,6 +111,24 @@ struct Connection {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     int64_t sent_us = 0;
     ~Connection() { if (fd >= 0) close(fd); }
+    // Bound media connect independently of the TCP SYN retransmission budget.
+    bool ConnectMedia(const Link& link) {
+        if (fd < 0 || fd >= LWIP_SELECT_MAXNFDS) return false;
+        const int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return false;
+        if (connect(fd, reinterpret_cast<const sockaddr*>(&link.host), sizeof(link.host)) != 0) {
+            if (errno != EINPROGRESS) return false;
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(fd, &writable);
+            timeval limit{1, 500000};
+            if (select(fd + 1, nullptr, &writable, nullptr, &limit) != 1) return false;
+            int error = 0;
+            socklen_t len = sizeof(error);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) || error) return false;
+        }
+        return fcntl(fd, F_SETFL, flags) == 0;
+    }
     bool Transfer(uint8_t* bytes, size_t n, bool sending = false) {
         while (n) {
             int count = sending ? send(fd, bytes, n, 0) : recv(fd, bytes, n, 0);
@@ -126,7 +148,8 @@ struct Connection {
         if (!local.sin_addr.s_addr || bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) ||
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
-            connect(fd, reinterpret_cast<const sockaddr*>(&link.host), sizeof(link.host))) return false;
+            (op == media::kPollOp ? !ConnectMedia(link) :
+             connect(fd, reinterpret_cast<const sockaddr*>(&link.host), sizeof(link.host)) != 0)) return false;
         uint8_t aad[28], wire[172];
         if (!Transfer(aad, 16)) return false;
         esp_fill_random(wire, 12);
@@ -234,6 +257,7 @@ void Run(void*) {
     clock_sync::Schedule sync;
     uint32_t last_ip = 0;
     for (;;) {
+        CheckMediaHealth();
         auto r = revision.load();
         if (loaded != r) {
             link.Load(); loaded=r; next=0; notices_next=0; sync.Reset();

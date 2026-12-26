@@ -10,7 +10,18 @@
 #include "freertos/task.h"
 
 TaskHandle_t media_worker = nullptr;
-std::atomic<bool> media_stopping{false};
+// Read from the independent LAN task even when the media worker stalls.
+std::atomic<const char*> media_stage{"startup"};
+std::atomic<uint32_t> media_last_ok{0};
+void CheckMediaHealth() {
+    static uint32_t last_check = 0;
+    const uint32_t now = esp_timer_get_time() / 1000000;
+    if (now - last_check < 15) return;
+    last_check = now;
+    if (!station || !station->load() || StandbyView::IsActive() || StandbyView::IsScreenOff()) return;
+    const auto age = now - media_last_ok.load();
+    if (age >= 15) ESP_LOGW("media_health", "stage=%s poll_age=%u", media_stage.load(), unsigned(age));
+}
 std::atomic<uint32_t> media_generation{0};
 uint8_t media_owner{};
 bool MediaStill(uint32_t generation);
@@ -69,7 +80,7 @@ bool MediaUpload(const Link& link, const media::Request& request, uint8_t result
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = station->load();
     if (!local.sin_addr.s_addr || bind(socket.fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) ||
-        connect(socket.fd, reinterpret_cast<const sockaddr*>(&link.host), sizeof(link.host))) return false;
+        !socket.ConnectMedia(link)) return false;
 
     uint8_t challenge[16], nonce[12], aad[28], request_body[144]{};
     if (!socket.Transfer(challenge, sizeof(challenge))) return false;
@@ -129,9 +140,13 @@ void MediaTask(void*) {
         vTaskDelay(pdMS_TO_TICKS(3000));
         const uint32_t generation = revision.load();
         if (!station || !station->load() || StandbyView::IsScreenOff()) continue;
+        media_stage = "load";
         Link link;
         link.Load();
-        if (!link.configured || !MediaStill(generation)) continue;
+        if (!link.configured) continue;
+        media_stage = "session";
+        if (!MediaStill(generation)) continue;
+        media_stage = "sensors";
         media::Vector tilt{}, magnetic{};
         uint8_t flags = 0;
         MediaSensors(tilt, flags);
@@ -143,9 +158,15 @@ void MediaTask(void*) {
         poll.deadline = esp_timer_get_time() + 4000000;
         memcpy(poll.message, poll_body, sizeof(poll_body));
         uint8_t reply[144]{};
+        media_stage = "exchange";
         if (!Connection().Exchange(link, media::kPollOp, &poll, reply)) continue;
+        media_stage = "parse";
         media::Request request{};
-        if (!media::Parse(reply, request) || !request.kind) continue;
+        if (!media::Parse(reply, request)) continue;
+        media_last_ok = esp_timer_get_time() / 1000000;
+        media_stage = "idle";
+        if (!request.kind) continue;
+        media_stage = request.kind == 3 ? "magnetic" : "permission";
         struct MagneticLease {
             ~MagneticLease() {
                 if (auto* service = MagneticService::Existing()) service->UnloadOwner(&media_owner);
@@ -158,7 +179,10 @@ void MediaTask(void*) {
                 vTaskDelay(pdMS_TO_TICKS(10));
             tilt = {};
             MediaSensors(tilt, flags);
-            MediaUpload(link, request, magnetic.valid ? 0 : 4, nullptr, 0, tilt, magnetic, generation);
+            media_stage = "report";
+            if (!MediaUpload(link, request, magnetic.valid ? 0 : 4, nullptr, 0, tilt, magnetic, generation))
+                ESP_LOGW("media_health", "sensor report not acknowledged");
+            media_stage = "release";
             continue;
         }
         const int permission = AwaitMediaPermission(request.kind, request.seconds);
@@ -166,6 +190,7 @@ void MediaTask(void*) {
             MediaUpload(link, request, static_cast<uint8_t>(permission), nullptr, 0, tilt, magnetic, generation);
             continue;
         }
+        media_stage = "capture";
         // CaptureStillJpeg invokes the callback synchronously on this single worker.
         static media::Vector photo_tilt{}, photo_magnetic{};
         photo_tilt = {};
