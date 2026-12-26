@@ -60,6 +60,15 @@ class CaptureTests(unittest.TestCase):
             b._finish(b.job, 'cancelled')
         thread.join(1)
 
+    def test_dispatch_deadline_only_shortened_for_magnetic(self):
+        for kind, seconds in ((1, 45), (2, 45), (3, 6)):
+            with self.subTest(kind=kind):
+                broker = capture.Broker()
+                broker.job = capture.Job(b'12345678', kind, int(kind == 2), 4,
+                                         time.monotonic() + 8, None)
+                self.assertTrue(broker.poll(capture.POLL_BODY.pack(8, 4, 0, 0, 1000)))
+                self.assertEqual(broker.job.deadline, broker.last_poll + seconds)
+
     def test_media_file_bounds_and_wav_format(self):
         with tempfile.TemporaryDirectory() as temp:
             files = capture.MediaFiles(temp)

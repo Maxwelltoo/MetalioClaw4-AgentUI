@@ -23,6 +23,7 @@ MAGNETIC = struct.Struct('!hhh')
 DEVICE_REQUESTS = {'camera.capture': 1, 'audio.record': 2, 'magnetic.read': 3}
 RESULTS = ('ok', 'denied', 'cancelled', 'busy', 'failed', 'expired')
 FRESH, QUEUE, EXECUTION = 10, 8, 45
+MAGNETIC_EXECUTION = 6  # No permission dialog or media payload for a sensor snapshot.
 CLIENT_TIMEOUT = QUEUE + EXECUTION + 3
 MAX_JPEG = 524288
 MAX_FILES, TTL = 8, 600
@@ -198,7 +199,8 @@ class Broker:
                 elif job.disconnected():
                     self._finish(job, 'cancelled')
                 else:
-                    job.state, job.deadline = 'sent', now + EXECUTION
+                    duration = MAGNETIC_EXECUTION if job.kind == 3 else EXECUTION
+                    job.state, job.deadline = 'sent', now + duration
                     return JOB_BODY.pack(job.ticket, job.kind, job.seconds)
             return b''
 
