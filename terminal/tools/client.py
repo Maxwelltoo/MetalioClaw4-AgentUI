@@ -5,7 +5,7 @@ from serial.tools.list_ports import comports
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
-OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer','power','logs','receiver','clock','peripherals')
+OPS = ('status','open','close','deploy','click','snapshot','reset','nas','install','drawer','power','logs','receiver','clock','peripherals','standby')
 
 
 def pair(key=None, timeout=12, *, persist=False, control=None):
@@ -95,6 +95,12 @@ class Client:
             raise ValueError('unknown peripheral report')
         return dict(uptime_ms=values[1], pins={
             name: dict(zip(fields, values[2+6*i:8+6*i])) for i,name in enumerate(names)})
+
+    def standby(self):
+        """Read the authenticated standby history for this boot."""
+        from standby import decode
+        data, _ = self.call('standby')
+        return decode(data['detail'], self.boot)
 
     def snapshot(self,path,*,system=False):
         data,pixels=self.call('snapshot',x=int(system))
