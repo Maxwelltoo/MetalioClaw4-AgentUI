@@ -22,7 +22,7 @@ constexpr char kReminderFlags[] = "reminder_flags";
 constexpr char kPolicy[] = "policy";
 constexpr int64_t kSecond = 1000000;
 using namespace media_policy;
-std::atomic<uint16_t> preferences{0};
+std::atomic<uint16_t> preferences{Effective(0)};
 std::mutex storage;
 bool resetting = false;
 
@@ -49,6 +49,7 @@ bool ReadPeer(Peer& peer) {
 bool Save(uint16_t flags, const Peer& peer, bool rollback = false) {
     nvs_handle_t handle;
     if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
+    flags = Effective(flags);
     const Record record{1, uint8_t(flags), uint8_t(flags >> 8), 0, peer};
     // An old firmware edit is evidence against restoring the prior allows.
     // Persist that decision before deleting the evidence, even on power loss.
@@ -92,7 +93,7 @@ void LoadPolicy() {
     } else if (rc == ESP_OK || rc == ESP_ERR_NVS_INVALID_LENGTH || rc == ESP_ERR_NVS_TYPE_MISMATCH) {
         auto flags = rc == ESP_OK && size == sizeof(record) ? Restore(record, peer, legacy) : 0;
         if (legacy || (record.peer != peer && record.peer != Peer{})) Save(flags, peer, legacy);
-        else preferences.store(flags);
+        else preferences.store(Effective(flags));
     }
 }
 
@@ -166,9 +167,9 @@ void RefreshSettings() {
         if (!row.hint) continue;
         auto choice = Get(displayed, row.bit);
         for (int i = 0; i < 3; ++i)
-            lv_obj_set_state(row.buttons[i], LV_STATE_CHECKED, Choice(i) == choice);
-        lv_label_set_text(row.hint, choice == Choice::Allow ? "倒计时 2 秒" :
-                                    choice == Choice::Ask ? "每次确认" : "直接拒绝");
+            if (row.buttons[i]) lv_obj_set_state(row.buttons[i], LV_STATE_CHECKED, Choice(i) == choice);
+        lv_label_set_text(row.hint, choice == Choice::Allow ? "允许 · 2 秒后执行" :
+                                    choice == Choice::Ask ? "每次询问" : "直接拒绝");
         lv_obj_set_style_text_color(row.hint, lv_color_hex(Theme::Get().colors().muted), 0);
     }
 }
@@ -203,16 +204,22 @@ void Setting(lv_obj_t* page, int index, uint8_t bit, const char* icon, const cha
     setting.bit = bit;
     setting.hint = Text(row, "", 76, 56, fonts::Small(), c.muted);
     lv_obj_null_on_delete(&setting.hint);
-    constexpr const char* labels[] = {"拒绝", "询问", "允许"};
+    const bool output = bit & kReminderMask;
+    const char* glyphs[] = {FONT_AWESOME_XMARK, "?", FONT_AWESOME_CHECK};
     for (int i = 0; i < 3; ++i) {
+        if (output && Choice(i) == Choice::Ask) {
+            setting.buttons[i] = nullptr;
+            continue;
+        }
         auto* button = setting.buttons[i] = lv_button_create(row);
         StyleButton(button);
         lv_obj_set_style_bg_color(button, lv_color_hex(c.accent), LV_STATE_CHECKED);
         lv_obj_set_style_text_color(button, lv_color_hex(c.accent_ink), LV_STATE_CHECKED);
-        lv_obj_set_pos(button, 284 + 119 * i, 13);
-        lv_obj_set_size(button, 112, 70);
+        lv_obj_set_pos(button, 284 + (output ? (i ? 179 : 0) : 119 * i), 13);
+        lv_obj_set_size(button, output ? 171 : 112, 70);
         auto* label = lv_label_create(button);
-        lv_label_set_text(label, labels[i]);
+        lv_obj_set_style_text_font(label, Choice(i) == Choice::Ask ? fonts::MediumBold() : fonts::IconLarge(), 0);
+        lv_label_set_text(label, glyphs[i]);
         lv_obj_center(label);
         lv_obj_add_event_cb(button, SelectChoice, LV_EVENT_CLICKED, &setting);
     }

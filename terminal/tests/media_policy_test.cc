@@ -25,6 +25,13 @@ int main() {
             flags = Set(flags, bit, Choice(value % 3));
             value /= 3;
         }
+        auto effective = Effective(flags);
+        assert(Effective(effective) == effective);
+        for (auto bit : bits) {
+            auto expected = Get(flags, bit);
+            if ((bit & kReminderMask) && expected == Choice::Ask) expected = Choice::Deny;
+            assert(Get(effective, bit) == expected);
+        }
         Record record{1, uint8_t(flags), uint8_t(flags >> 8), 0, peer};
         assert(Restore(record, peer, false) == flags);
         assert(Restore(record, peer, true) == (flags & 0xf00));

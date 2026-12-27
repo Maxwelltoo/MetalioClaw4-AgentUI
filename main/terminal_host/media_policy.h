@@ -19,6 +19,13 @@ constexpr uint16_t Set(uint16_t flags, uint8_t bit, Choice choice) {
     return (flags & ~(bit | DenyBit(bit))) |
            (choice == Choice::Allow ? bit : choice == Choice::Deny ? DenyBit(bit) : 0);
 }
+// Legacy ask never grants unattended output. Capture keeps all three choices.
+constexpr uint16_t Effective(uint16_t flags) {
+    for (auto bit : {kPlayback, kVibration}) {
+        if (Get(flags, bit) != Choice::Allow) flags = Set(flags, bit, Choice::Deny);
+    }
+    return flags;
+}
 constexpr uint16_t Migrate(uint8_t capture, uint8_t reminder) {
     return ((capture & ~kCaptureMask) ? 0 : capture) | ((reminder & ~kReminderMask) ? 0 : reminder);
 }
