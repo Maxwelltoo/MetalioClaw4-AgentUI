@@ -986,6 +986,10 @@ private:
 
 public:
     METALIO_CLAW_4() : DualNetworkBoard(NT26_TX_PIN, NT26_RX_PIN, NT26_MRDY_PIN, NT26_SRDY_PIN, 1) {
+        // A host-only reset during offline standby skips bus_prepare_coprocessor_wake.
+        // Release only the C5 EN latch so the hosted driver's boot pulse reaches it.
+        ESP_ERROR_CHECK_WITHOUT_ABORT(gpio_hold_dis(
+            static_cast<gpio_num_t>(CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE)));
         InitializeI2C();
 
         // Bring the charger up before optional peripherals.  A deeply
