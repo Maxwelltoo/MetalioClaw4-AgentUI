@@ -168,7 +168,8 @@ void RefreshSettings() {
         auto choice = Get(displayed, row.bit);
         for (int i = 0; i < 3; ++i)
             if (row.buttons[i]) lv_obj_set_state(row.buttons[i], LV_STATE_CHECKED, Choice(i) == choice);
-        lv_label_set_text(row.hint, choice == Choice::Allow ? "允许 · 2 秒后执行" :
+        const char* allowed = (row.bit & kReminderMask) ? "允许 · 立即执行" : "允许 · 2 秒后执行";
+        lv_label_set_text(row.hint, choice == Choice::Allow ? allowed :
                                     choice == Choice::Ask ? "每次询问" : "直接拒绝");
         lv_obj_set_style_text_color(row.hint, lv_color_hex(Theme::Get().colors().muted), 0);
     }
@@ -215,8 +216,9 @@ void Setting(lv_obj_t* page, int index, uint8_t bit, const char* icon, const cha
         StyleButton(button);
         lv_obj_set_style_bg_color(button, lv_color_hex(c.accent), LV_STATE_CHECKED);
         lv_obj_set_style_text_color(button, lv_color_hex(c.accent_ink), LV_STATE_CHECKED);
-        lv_obj_set_pos(button, 284 + (output ? (i ? 179 : 0) : 119 * i), 13);
-        lv_obj_set_size(button, output ? 171 : 112, 70);
+        const int column = output && Choice(i) == Choice::Deny ? 1 : i;
+        lv_obj_set_pos(button, 284 + 119 * column, 13);
+        lv_obj_set_size(button, 112, 70);
         auto* label = lv_label_create(button);
         lv_obj_set_style_text_font(label, Choice(i) == Choice::Ask ? fonts::MediumBold() : fonts::IconLarge(), 0);
         lv_label_set_text(label, glyphs[i]);
@@ -251,14 +253,13 @@ void Frame(lv_event_t* e) {
 }
 
 void BeginOperation() {
-    // Do not unblock the worker until the new status actually reached a frame.
+    // Capture waits for this frame. Authorized playback runs independently.
     ui.live = true;
     ui.drawn = ui.flushed = ui.visible = false;
     if (ui.allow) lv_obj_add_flag(ui.allow, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_width(ui.stop, 524);
     lv_label_set_text(lv_obj_get_child(ui.stop, 0), "停止并取消");
     const char* detail = ui.kind == 4 ? "正在接收或播放音频，请保持屏幕解锁" :
-                         ui.kind == 5 ? "正在振动，请保持屏幕解锁" :
                                         "正在采集或传输，请保持屏幕解锁";
     lv_label_set_text(ui.detail, detail);
     lv_obj_set_style_text_color(ui.title, lv_color_hex(Theme::Get().colors().danger), 0);
@@ -298,9 +299,9 @@ void Show(const Request& r) {
     const auto& c = Theme::Get().colors();
     ui.kind = r.kind;
     const char* glyph = r.kind == 1 ? FONT_AWESOME_CAMERA : r.kind == 2 ? FONT_AWESOME_MICROPHONE :
-                        r.kind == 4 ? FONT_AWESOME_VOLUME_HIGH : FONT_AWESOME_BELL;
+                        FONT_AWESOME_VOLUME_HIGH;
     const char* title = r.kind == 1 ? "Agent 请求拍照" : r.kind == 2 ? "Agent 请求录音" :
-                        r.kind == 4 ? "Agent 请求播放音频" : "Agent 请求振动";
+                        "Agent 音频播放";
     auto* icon = Text(ui.root, glyph, 0, 0, fonts::IconLarge(), c.accent);
     lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 122);
     ui.title = Text(ui.root, title, 0, 0, fonts::LargeBold(), c.text);
@@ -310,7 +311,6 @@ void Show(const Request& r) {
         case 1: lv_label_set_text(target, "拍摄一张照片，发送至配对的 NAS"); break;
         case 2: lv_label_set_text_fmt(target, "录音 %u 秒，发送至配对的 NAS", unsigned(r.seconds)); break;
         case 4: lv_label_set_text_fmt(target, "播放配对 NAS 的音频，约 %u 秒", unsigned(r.seconds)); break;
-        case 5: lv_label_set_text(target, "设备将振动一次"); break;
     }
     lv_obj_align(target, LV_ALIGN_TOP_MID, 0, 297);
     ui.detail = Text(ui.root, "", 0, 0, fonts::Medium(), c.warning);
@@ -319,6 +319,7 @@ void Show(const Request& r) {
     ui.stop = Action(98, r.automatic ? 524 : 252, r.automatic ? "取消" : "拒绝", false);
     if (!r.automatic) ui.allow = Action(370, 252, "允许一次", true);
     ui.due = r.automatic ? 0 : r.deadline;
+    if (r.kind == 4 && r.automatic) BeginOperation();
     // Tick checks visibility immediately, before the next refresh lays out the modal.
     lv_obj_update_layout(ui.root);
 }
@@ -335,7 +336,8 @@ void Tick(lv_timer_t*) {
         if (ui.root) lv_obj_delete(ui.root);
         ui = {};
     }
-    if (!r.owner || r.result > 0) return;
+    // Vibration is already running and needs no modal. Keep cancellation checks above.
+    if (!r.owner || r.result > 0 || r.kind == 5) return;
     if (!ui.serial) Show(r);
     if (!ui.root || ui.screen != lv_screen_active() || Locked() || !lv_obj_is_visible(ui.root) ||
         lv_obj_get_child(lv_layer_top(), -1) != ui.root) {
@@ -418,8 +420,9 @@ int AwaitMediaPermission(uint8_t kind, uint8_t seconds) {
         request.kind = kind;
         request.seconds = seconds;
         request.automatic = choice == Choice::Allow;
-        request.result = -1;
-        request.deadline = esp_timer_get_time() + 15 * kSecond;
+        const bool immediate = request.automatic && (bit & kReminderMask);
+        request.result = immediate ? 0 : -1;
+        request.deadline = esp_timer_get_time() + (immediate ? 60 : 15) * kSecond;
         request.screen_off = StandbyView::ScreenOffGeneration();
     }
     for (;;) {
