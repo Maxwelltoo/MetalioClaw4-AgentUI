@@ -26,7 +26,9 @@ constexpr int64_t kLightPulseIntervalUs = 35 * 1000;
 std::mutex motor_lock;
 bool reminder = false;
 bool MotorDuty(uint32_t duty) {
-    return ledc_set_duty_and_update(kSpeedMode, kChannel, duty, 0) == ESP_OK;
+    // motor_lock serializes these calls. The combined API requires the fade service.
+    return ledc_set_duty(kSpeedMode, kChannel, duty) == ESP_OK &&
+           ledc_update_duty(kSpeedMode, kChannel) == ESP_OK;
 }
 void StopMotor(void*) {
     std::lock_guard guard(motor_lock);
