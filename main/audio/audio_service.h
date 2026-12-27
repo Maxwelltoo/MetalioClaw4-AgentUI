@@ -85,7 +85,7 @@ struct ReminderPcm {
     std::unique_ptr<int16_t, decltype(&std::free)> data{nullptr, &std::free};
     size_t count = 0;
     uint32_t token = 0;
-    std::atomic<bool> complete{false};
+    std::atomic<bool> complete{false}, write_failed{false};
 };
 
 struct AudioTask {

@@ -29,6 +29,11 @@ public:
     virtual bool SetOutputTransportEnabled(bool enabled);
 
     virtual void OutputData(std::vector<int16_t>& data);
+    bool WriteReminderFrame(const std::vector<int16_t>& frame) {
+        if (frame.empty() || frame.size() > 320) return false;
+        const int count = static_cast<int>(frame.size());
+        return Write(frame.data(), count) == count;
+    }
     virtual bool InputData(std::vector<int16_t>& data);
     virtual void Start();
 

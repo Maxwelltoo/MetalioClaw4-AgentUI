@@ -56,6 +56,7 @@ int PlayReminder(const uint8_t* pcm, size_t bytes, bool (*cancelled)()) {
         WaitTick();
     }
     if (cancelled && cancelled()) return 2;
+    if (clip->write_failed.load()) return 4;
     return clip->complete.load() ? 0 : 2;
 }
 

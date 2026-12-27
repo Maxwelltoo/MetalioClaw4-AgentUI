@@ -429,7 +429,14 @@ void AudioService::AudioOutputTask() {
                     (reminder && external_recording_active_.load())) break;
                 const size_t end = std::min(offset + 320, count);
                 frame.assign(data + offset, data + end);
-                codec_->OutputData(frame);
+                if (reminder) {
+                    if (!codec_->WriteReminderFrame(frame)) {
+                        reminder->write_failed.store(true);
+                        break; // Never replay a partially accepted frame.
+                    }
+                } else {
+                    codec_->OutputData(frame);
+                }
                 last_output_time_ = std::chrono::steady_clock::now();
             }
             if (reminder && offset >= count) reminder->complete.store(true);
