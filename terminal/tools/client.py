@@ -85,6 +85,17 @@ class Client:
         print(data,flush=True)
         return data
 
+    def peripherals(self):
+        """Raw TCA9555 levels. Counts reflect successful writes, not measured power."""
+        data,_ = self.call('peripherals')
+        values = list(map(int, data['detail'].split()))
+        names = ('GPS_POWER','CAM_PWDN','PA','BT_POWER','RST_4G','PA_SWITCH')
+        fields = ('target','written','readback','active_ms','transitions','write_failures')
+        if len(values) != 38 or values[0] != 1:
+            raise ValueError('unknown peripheral report')
+        return dict(uptime_ms=values[1], pins={
+            name: dict(zip(fields, values[2+6*i:8+6*i])) for i,name in enumerate(names)})
+
     def snapshot(self,path,*,system=False):
         data,pixels=self.call('snapshot',x=int(system))
         image=Image.frombytes('RGB',(720,720),pixels,'raw','BGR;16')
