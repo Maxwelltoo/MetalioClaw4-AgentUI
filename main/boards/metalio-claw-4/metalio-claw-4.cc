@@ -23,6 +23,12 @@
 #include "esp_lcd_fl7707n.h"
 #include "esp_lcd_nv3051f.h"
 #include "mipi_dsi_power_control.h"
+#include "terminal_host/standby_log.h"
+#ifdef METALIO_DEV_SERVER
+#include "terminal_host/standby_monitor.h"
+#else
+namespace standby_log { inline void Mark(Phase) {} }
+#endif
 #include "panel_transport_lifecycle.h"
 
 // ========== LCD 屏幕选择 ==========
@@ -1183,6 +1189,7 @@ public:
             return;
         }
         if (standby_active_) return;
+        standby_log::Mark(standby_log::Phase::Transition);
         Sc7a20MotionService::GetInstance().SetSuspended(enabled);
         // Application has already stopped capture before requesting standby.
         // The codec's software enable flags alone leave both DMA channels on.
@@ -1204,6 +1211,7 @@ public:
         offline_standby_complete_ = false;
         standby_deadline_us_ = esp_timer_get_time() +
                               (offline_standby_pending_ ? 0 : 10LL * 60 * 1000000);
+        standby_log::Mark(standby_log::Phase::Grace);
         agent_ui::PowerKey::NotifyStandbyStarted();
         ESP_LOGI(TAG, "Standby grace started: retain Wi-Fi/Bluetooth for 600 seconds");
     }
@@ -1217,6 +1225,7 @@ public:
         // Retry partial shutdowns at a bounded rate. Wake uses this same mutex
         // and cannot reopen audio halfway through a delayed radio shutdown.
         standby_deadline_us_ = esp_timer_get_time() + 5LL * 1000000;
+        standby_log::Mark(standby_log::Phase::Transition);
         offline_standby_pending_ = true;
         ESP_LOGI(TAG, "Standby grace expired; entering offline low-power standby");
         const bool wifi_stopped = WifiConnectionOwnership::GetInstance().SetStandby(
@@ -1237,6 +1246,7 @@ public:
         esp_err_t err = gpio_wakeup_disable(GPIO_NUM_34);
         if (err == ESP_OK) err = metalio_mipi_dsi_power_set_standby_sleep(true);
         offline_standby_complete_ = err == ESP_OK;
+        if (offline_standby_complete_) standby_log::Mark(standby_log::Phase::Offline);
         ESP_LOGI(TAG, "Offline standby: C5 reset held, Bluetooth off, auto_sleep=%s",
                  esp_err_to_name(err));
     }
@@ -1244,6 +1254,7 @@ public:
     bool PrepareLowPowerWake() override {
         std::lock_guard<std::recursive_mutex> transition(standby_transition_mutex_);
         if (!standby_active_ && !offline_standby_pending_) return false;
+        standby_log::Mark(standby_log::Phase::Transition);
         if (metalio_mipi_dsi_power_set_standby_sleep(false) != ESP_OK) return false;
         standby_wake_requested_ = true;
         if (!offline_standby_pending_) {
@@ -1263,7 +1274,10 @@ public:
     void CancelLowPowerWake() override {
         std::lock_guard<std::recursive_mutex> transition(standby_transition_mutex_);
         standby_wake_requested_ = false;
-        if (!offline_standby_pending_) return;
+        if (!offline_standby_pending_) {
+            if (standby_active_) standby_log::Mark(standby_log::Phase::Grace);
+            return;
+        }
         const bool wifi_off = WifiConnectionOwnership::GetInstance().PrepareStandbyWake([] {
             return esp_hosted_set_coprocessor_standby(true) == ESP_OK;
         });
@@ -1273,6 +1287,7 @@ public:
             // The PM helper also checks that the display is still shut down.
             offline_standby_complete_ = metalio_mipi_dsi_power_set_standby_sleep(true) == ESP_OK;
         }
+        if (offline_standby_complete_) standby_log::Mark(standby_log::Phase::Offline);
         if (!offline_standby_complete_) standby_deadline_us_ = esp_timer_get_time() + 5LL * 1000000;
     }
 
@@ -1282,6 +1297,7 @@ public:
 
     bool ResumeLowPowerStandby(const std::function<void()>& audio_ready) override {
         std::lock_guard<std::recursive_mutex> transition(standby_transition_mutex_);
+        standby_log::Mark(standby_log::Phase::Transition);
         standby_active_ = false;
         standby_wake_requested_ = true;
         if (metalio_mipi_dsi_power_set_standby_sleep(false) != ESP_OK) return false;
@@ -1315,6 +1331,7 @@ public:
         standby_wake_requested_ = false;
         offline_standby_complete_ = false;
         standby_deadline_us_ = 0;
+        standby_log::Mark(standby_log::Phase::Awake);
         return true;
     }
 

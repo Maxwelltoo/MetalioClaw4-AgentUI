@@ -2,6 +2,7 @@
 #include "boards/common/IOExpander.hpp"
 #include "photo_trace.h"
 #include "board.h"
+#include "standby_monitor.h"
 #include "cx25601n.h"
 #include "catalog.h"
 #include "nas_snapshot.h"
@@ -105,13 +106,15 @@ struct Session {
 char (*history)[192];
 unsigned events=0;
 char boot_event[48]{};
-void Snapshot(char* buf) {
+void Snapshot(char* buf, bool periodic=false) {
+        auto ticket = periodic ? standby_log::Poll() : standby_log::Ticket{};
         BatterySnapshot b{};
         bool fresh=Board::GetInstance().GetBatterySnapshot(b) && b.has_data && b.fresh;
         uint8_t reg=0;
         bool enabled=false;
         uint32_t input=0,charge=0,target=0;
         int status=cx25601n_read_reg(0x1e,&reg)==ESP_OK ? reg : -1;
+        standby_log::Sample(ticket, b, fresh, status);
         int en=cx25601n_is_charge_enabled(&enabled)==ESP_OK ? int(enabled) : -1;
         int iin=cx25601n_get_iindpm_ma(&input)==ESP_OK ? int(input) : -1;
         int ichg=cx25601n_get_ichg_ma(&charge)==ESP_OK ? int(charge) : -1;
@@ -126,7 +129,7 @@ void Snapshot(char* buf) {
 void Event(const char* name,int rc,bool sample=false) {
     auto* buf=history[events%64];
     int len=snprintf(buf,48,"%u %u %s %d ",events+1,unsigned(esp_timer_get_time()/1000),name,rc);
-    if (sample) Snapshot(buf+len);
+    if (sample) Snapshot(buf+len, true);
     ++events;
 }
 void Serve(int fd) {
@@ -137,8 +140,20 @@ void Serve(int fd) {
     if (size<21 || size>requestMax || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
     if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver","clock","peripherals"};
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver","clock","peripherals","standby"};
     if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
+    if (plain[0]==15) {
+        if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
+        // Use unused install scratch, never the task stack or the output frame.
+        static_assert(chunk + sizeof(standby_log::Log) <= catalog::kLimit);
+        auto* copy = new (plain + chunk) standby_log::Log{};
+        auto* out = reinterpret_cast<char*>(plain);
+        const int head = snprintf(out, chunk, "1 0 %u 0 0 0 0 ", unsigned(boot_id));
+        if (head <= 0 || size_t(head) >= chunk) return;
+        const auto bytes = standby_log::Report(out+head, chunk-head, *copy);
+        if (bytes) s.Send(fd, out, head+bytes);
+        return;
+    }
     if (plain[0]==14) {
         if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
         IOExpander::OutputSnapshot sample{};
@@ -267,6 +282,7 @@ void Server(void*) {
         ESP_LOGE("M2","listen failed");if(sock>=0)close(sock);vTaskDelete(nullptr);return;
     }
     ESP_LOGI("M2","M2_LISTEN");
+    standby_log::Start();
     int64_t next=0;
     while(true) {
         if (esp_timer_get_time()>=next) {
