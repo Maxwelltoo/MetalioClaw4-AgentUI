@@ -21,6 +21,10 @@ POLL, UPLOAD, DOWNLOAD = 11, 12, 13
 REMINDERS = {"audio.play": 4, "motor.vibrate": 5}
 MAX_PCM = 30 * 32000
 POLL_BODY = struct.Struct('!BBhhh')
+POLICY_FLAG = 128
+# kind -> (public name, automatic bit in flags, deny bit in extension)
+PERMISSIONS = {1: ('camera', 1, 1), 2: ('microphone', 2, 2),
+               4: ('playback', 16, 4), 5: ('vibration', 32, 8)}
 JOB_BODY = struct.Struct('!8sBB')
 UPLOAD_BODY = struct.Struct('!8sBBIBhhh')
 MAGNETIC = struct.Struct('!hhh')
@@ -33,6 +37,31 @@ CLIENT_TIMEOUT = QUEUE + max(EXECUTION, PLAY_EXECUTION) + 3
 MAX_JPEG = 524288
 MAX_FILES, TTL = 8, 600
 MEDIA_NAME = re.compile(r'[0-9a-f]{32}\.(jpg|wav)')
+
+
+def valid_poll(payload):
+    if len(payload) == POLL_BODY.size:
+        return not payload[0] & POLICY_FLAG
+    if len(payload) != POLL_BODY.size + 1:
+        return False
+    flags, deny = payload[0], payload[-1]
+    return bool(flags & POLICY_FLAG and flags & 64 and not deny & ~15 and not any(
+        flags & auto and deny & bit for _, auto, bit in PERMISSIONS.values()))
+
+
+def playback_block(status):
+    """Skip synthesis/decoding on denial or stale data. Device still decides at use."""
+    if (status.get('status') != 'ok' or not status.get('online') or not status.get('capture_online')
+            or not status.get('reminders_available')):
+        return 'unavailable'
+    # 0.2.6 advertised reminders but no three-state policy. Keep its device prompt.
+    permissions = status.get('permissions')
+    if permissions is not None:
+        if permissions.get('playback') == 'deny':
+            return 'denied'
+        if permissions.get('playback') not in ('ask', 'allow'):
+            return 'unavailable'
+    return None
 
 
 def photo_rotation(sample):
@@ -201,7 +230,7 @@ class Broker:
         self.job = None
         self.last_poll = None
         self.session = None
-        self.flags = 0
+        self.flags = self.deny = 0
         self.tilt = None
 
     def _fresh(self, now):
@@ -215,12 +244,19 @@ class Broker:
                 return dict(status='unavailable', online=self._fresh(now), age_s=age)
             return dict(status='ok', online=True, age_s=age, **self.tilt)
 
+    def _denied(self, kind):
+        return kind in PERMISSIONS and bool(self.deny & PERMISSIONS[kind][2])
+
     def policy(self):
         with self.cv:
             if not self._fresh(time.monotonic()):
-                return dict(capture_online=False)
-            result = dict(capture_online=True, camera_auto=bool(self.flags & 1),
+                return dict(capture_online=False, permissions=None)
+            result = dict(capture_online=True, permissions=None, camera_auto=bool(self.flags & 1),
                           audio_auto=bool(self.flags & 2), magnetic_available=bool(self.flags & 8))
+            if self.flags & POLICY_FLAG:
+                result['permissions'] = {
+                    name: 'deny' if self.deny & bit else 'allow' if self.flags & auto else 'ask'
+                    for name, auto, bit in PERMISSIONS.values()}
             if self.flags & 64:
                 result.update(reminders_available=True, playback_auto=bool(self.flags & 16),
                               vibration_auto=bool(self.flags & 32))
@@ -245,6 +281,8 @@ class Broker:
             return {'status': 'denied'}
         with self.cv:
             now = time.monotonic()
+            if self._fresh(now) and self._denied(kind):
+                return {'status': 'denied'}
             if self.job is not None:
                 return {'status': 'busy'}
             supported = bool(self.flags & 8) if kind == 3 else self.files is not None
@@ -270,15 +308,20 @@ class Broker:
                     self._finish(job, 'cancelled')
 
     def poll(self, payload):
-        flags, session, x, y, z = POLL_BODY.unpack(payload)
+        if not valid_poll(payload):
+            raise ValueError('invalid poll')
+        flags, session, x, y, z = POLL_BODY.unpack_from(payload)
         with self.cv:
             now = time.monotonic()
             prior = self.tilt if self.session == session and self._fresh(now) else None
             self.last_poll = now
             self.session, self.flags = session, flags
+            self.deny = payload[-1] if flags & POLICY_FLAG else 0
             self.tilt = tilt(x, y, z, self.profile, prior) if flags & 4 else None
             job = self.job
-            if job is not None and job.state == 'queued':
+            if job is not None and self._denied(job.kind):
+                self._finish(job, 'denied')
+            elif job is not None and job.state == 'queued':
                 if (job.session != session or (job.kind == 3 and not flags & 8)
                         or (job.kind in (4, 5) and not flags & 64)):
                     self._finish(job, 'unavailable')

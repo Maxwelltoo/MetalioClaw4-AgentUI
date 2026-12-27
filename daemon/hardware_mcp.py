@@ -43,8 +43,10 @@ async def query(op, **kwargs):
 
 @server.tool(annotations=readonly)
 async def device_status() -> dict[str, object]:
-    """Check the paired terminal (45 s), capture poll freshness (10 s), and reported auto permissions."""
-    return await query('status')
+    """Check the paired terminal (45 s), capture poll freshness (10 s), and permissions (deny/ask/allow, null if unknown)."""
+    reply = await query('status')
+    reply.setdefault('permissions', None)
+    return reply
 
 
 @server.tool(annotations=readonly)
@@ -104,6 +106,9 @@ async def audio_record(seconds: Annotated[int, Field(strict=True, ge=1, le=15)] 
 
 
 async def _play(**source):
+    blocked = capture.playback_block(await query('status'))
+    if blocked:
+        return dict(status=blocked)
     try:
         pcm = await asyncio.to_thread(playback.prepare, **source)
     except ValueError as exc:
@@ -115,7 +120,7 @@ async def _play(**source):
 async def audio_speak(text: Annotated[str, Field(strict=True, min_length=1, max_length=playback.MAX_TEXT)]) -> dict[str, object]:
     """Send up to 300 characters to the NAS-configured TTS provider and play aloud once (30 s max).
 
-    Check device_status for reminders_available and playback_auto. Do not retry automatically.
+    Check permissions.playback. Text goes to TTS before the device prompt. Do not retry automatically.
     """
     return await _play(text=text)
 
@@ -124,7 +129,7 @@ async def audio_speak(text: Annotated[str, Field(strict=True, min_length=1, max_
 async def audio_play(audio_base64: Annotated[str, Field(strict=True)]) -> dict[str, object]:
     """Play one Base64-encoded audio file (e.g. WAV or MP3, up to 4 MiB and 30 s). No paths or URLs.
 
-    Check device_status for reminders_available and playback_auto. Do not retry automatically.
+    Check permissions.playback. Do not retry automatically.
     """
     if len(audio_base64) > 4 * ((playback.MAX_INPUT + 2) // 3):
         return dict(status='too_large')
@@ -137,7 +142,7 @@ async def audio_play(audio_base64: Annotated[str, Field(strict=True)]) -> dict[s
 
 @server.tool(annotations=recording)
 async def motor_vibrate(ms: Annotated[int, Field(strict=True, ge=50, le=2000)] = 300) -> dict[str, object]:
-    """Vibrate the paired terminal once (50–2000 ms). Check vibration_auto. Do not retry automatically."""
+    """Vibrate the paired terminal once (50–2000 ms). Check permissions.vibration. Do not retry automatically."""
     return await query('motor.vibrate', ms=ms)
 
 

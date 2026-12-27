@@ -32,20 +32,36 @@ class Clients(unittest.TestCase):
         self.sock.settimeout(2)
         self.sock.listen(1)
 
-    def exchange(self, run, cmd):
+    def exchange(self, run, cmd, policy=None, status='denied'):
+        # No policy field models a 0.2.6 service. Only audio preparation needs a preflight.
+        replies = []
+        if cmd is None or cmd['op'] == 'audio.play':
+            device = dict(status='ok', online=True, capture_online=True, reminders_available=True)
+            if policy is not None:
+                device['permissions'] = {'playback': policy}
+            replies.append(({'op': 'status'}, device))
+        if cmd is not None:
+            replies.append((cmd, {'status': 'denied'}))
         seen = []
         def receive():
-            with self.sock.accept()[0] as conn:
-                conn.settimeout(2)
-                with conn.makefile('rb') as stream:
-                    seen.append(json.loads(stream.readline()))
-                conn.sendall(b'{"status":"denied"}\n')
+            for _, data in replies:
+                with self.sock.accept()[0] as conn:
+                    conn.settimeout(2)
+                    with conn.makefile('rb') as stream:
+                        seen.append(json.loads(stream.readline()))
+                    conn.sendall(json.dumps(data).encode() + b'\n')
         thread = threading.Thread(target=receive, daemon=True)
         thread.start()
         reply = run()
         thread.join(3)
-        self.assertEqual(seen, [cmd])
-        self.assertEqual(reply, {'status': 'denied'})
+        self.assertEqual(seen, [expected for expected, _ in replies])
+        self.assertEqual(reply, {'status': status})
+
+    def test_cli_early_denial(self):
+        with patch('playback.prepare') as prepare:
+            self.exchange(lambda: self.cli('audio.speak', '提醒'), None, 'deny')
+            self.exchange(lambda: self.cli('audio.play', '/nonexistent.wav'), None, 'deny')
+            prepare.assert_not_called()
 
     def cli(self, *args, stdin=b''):
         output = io.StringIO()
@@ -61,9 +77,9 @@ class Clients(unittest.TestCase):
         with patch('playback.prepare', return_value=pcm) as prepare:
             self.exchange(lambda: self.cli('audio.speak', '提醒'), cmd)
             prepare.assert_called_once_with(text='提醒')
-            self.exchange(lambda: self.cli('audio.play', '-', stdin=b'test'), cmd)
+            self.exchange(lambda: self.cli('audio.play', '-', stdin=b'test'), cmd, 'ask')
             prepare.assert_called_with(data=b'test')
-            self.exchange(lambda: self.cli('audio.play', str(path)), cmd)
+            self.exchange(lambda: self.cli('audio.play', str(path)), cmd, 'allow')
             prepare.assert_called_with(data=b'test')
 
     def test_vibrate(self):
@@ -76,8 +92,8 @@ class Clients(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                 self.cli(*args)
             self.assertEqual(error.exception.code, 2)
-        self.assertEqual(self.cli('audio.speak', ' '), {'status':'invalid_text'})
-        self.assertEqual(self.cli('audio.play', '-', stdin=b'x'*(playback.MAX_INPUT+1)), {'status':'too_large'})
+        self.exchange(lambda: self.cli('audio.speak', ' '), None, status='invalid_text')
+        self.exchange(lambda: self.cli('audio.play', '-', stdin=b'x'*(playback.MAX_INPUT+1)), None, status='too_large')
 
     @unittest.skipUnless(mcp, 'requires NAS MCP SDK')
     def test_mcp(self):
@@ -88,7 +104,10 @@ class Clients(unittest.TestCase):
         self.assertEqual(call(mcp.audio_play, audio_base64='x' * 6000000), {'status':'too_large'})
         cmd = dict(op='audio.play', pcm='AQI=')
         with patch('playback.prepare', return_value=b'\x01\x02') as prepare:
-            self.exchange(lambda: call(mcp.audio_speak, text='提醒'), cmd)
+            self.exchange(lambda: call(mcp.audio_speak, text='提醒'), None, 'deny')
+            self.exchange(lambda: call(mcp.audio_play, audio_base64='dGVzdA=='), None, 'deny')
+            prepare.assert_not_called()
+            self.exchange(lambda: call(mcp.audio_speak, text='提醒'), cmd, 'ask')
             prepare.assert_called_once_with(text='提醒')
             self.exchange(lambda: call(mcp.audio_play, audio_base64='dGVzdA=='), cmd)
             prepare.assert_called_with(data=b'test')

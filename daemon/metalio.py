@@ -170,7 +170,7 @@ class Service:
         if (version != 1 or (op > 6 and op not in (CLOCK, 10, capture.POLL)) or (level > 100 and level != 255) or charging > 1 or
                 size > 128 or any(request[9+size:]) or (op not in (0,1,3,5,6,10,capture.POLL) and size)):
             return DENIED, b''
-        if op == capture.POLL and (size != capture.POLL_BODY.size or payload[0] & ~127):
+        if op == capture.POLL and not capture.valid_poll(payload):
             return DENIED, b''
         if op in (0, 1) and size and not self.health.ingest(payload):
             return DENIED, b''
@@ -429,6 +429,14 @@ def serve():
         listen(tcp, service.tcp, 8)
 
 
+def local_query(cmd, timeout=4):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(timeout)
+        client.connect(str(socket_path()))
+        client.sendall(json.dumps(cmd, ensure_ascii=False).encode() + b'\n')
+        return json.loads(client.makefile('rb').readline(2048))
+
+
 def main():
     parser = argparse.ArgumentParser()
     if sys.argv[1:2] == ['cards']:
@@ -462,6 +470,10 @@ def main():
     if args.op in ('audio.speak', 'audio.play'):
         import base64
         import playback
+        blocked = capture.playback_block(local_query({'op': 'status'}))
+        if blocked:
+            print(json.dumps({'status': blocked}))
+            return 1
         try:
             if args.op == 'audio.speak':
                 pcm = playback.prepare(text=args.text)
@@ -483,11 +495,8 @@ def main():
         if not valid_text(text.encode()):
             parser.error('expected 1-128 UTF-8 bytes without NUL')
         cmd['text'] = text
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(capture.CLIENT_TIMEOUT if args.op in capture.DEVICE_REQUESTS or args.op in outputs else 4)
-        client.connect(str(socket_path()))
-        client.sendall(json.dumps(cmd, ensure_ascii=False).encode() + b'\n')
-        result = json.loads(client.makefile('rb').readline(2048))
+    long_request = args.op in capture.DEVICE_REQUESTS or args.op in outputs
+    result = local_query(cmd, capture.CLIENT_TIMEOUT if long_request else 4)
     if args.op == 'camera.capture':
         capture.upright_photo(result, socket_path().parent / 'captures')
     print(json.dumps(result, ensure_ascii=False))
