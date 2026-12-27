@@ -14,7 +14,6 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "ui_dispatcher.h"
 #include "voice_audio.h"
 
 namespace agent_ui::terminal {
@@ -63,38 +62,16 @@ int PlayReminder(const uint8_t* pcm, size_t bytes, bool (*cancelled)()) {
 int VibrateReminder(unsigned ms, bool (*cancelled)()) {
     if (ms < 50 || ms > 2000) return 4;
     if (cancelled && cancelled()) return 2;
-    // PlayHaptic belongs to the UI and stops each medium pulse after 45 ms.
-    // Never queue a train of callbacks that might arrive after cancellation.
-    constexpr int64_t period = 45000;
+    if (!StartReminderHaptic(ms)) return 4;
     const auto end = esp_timer_get_time() + int64_t(ms) * 1000;
-    enum State { Initial, Pending, Played, Stopped };
-    auto state = std::make_shared<std::atomic<State>>(Initial);
-    int64_t next = 0;
     while (esp_timer_get_time() < end) {
         if (cancelled && cancelled()) {
-            state->store(Stopped);
+            FinishReminderHaptic();
             return 2;
-        }
-        const auto now = esp_timer_get_time();
-        const State current = state->load();
-        if (current == Stopped) return 4;
-        if (now >= next && (current == Initial || (current == Played && end - now >= period / 2))) {
-            state->store(Pending);
-            if (!UiDispatcher::Post([state, end, cancelled] {
-                    if (state->load() != Pending) return;
-                    if (esp_timer_get_time() >= end || (cancelled && cancelled())) {
-                        state->store(Stopped);
-                        return;
-                    }
-                    State old = Pending;
-                    if (state->compare_exchange_strong(old, Played)) PlayHaptic(HapticStrength::Medium);
-                })) return 3;
-            next = now + period;
         }
         WaitTick();
     }
-    const auto last = state->exchange(Stopped);
-    if (cancelled && cancelled()) return 2;
-    return last == Played ? 0 : 4;
+    if (!FinishReminderHaptic()) return 4;
+    return cancelled && cancelled() ? 2 : 0;
 }
 }  // namespace agent_ui::terminal

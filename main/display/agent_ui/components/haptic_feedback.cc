@@ -1,5 +1,6 @@
 #include "haptic_feedback.h"
 
+#include <mutex>
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_log.h"
@@ -22,10 +23,15 @@ int64_t s_last_light_pulse_us = 0;
 
 constexpr int64_t kLightPulseIntervalUs = 35 * 1000;
 
+std::mutex motor_lock;
+bool reminder = false;
+bool MotorDuty(uint32_t duty) {
+    return ledc_set_duty_and_update(kSpeedMode, kChannel, duty, 0) == ESP_OK;
+}
 void StopMotor(void*) {
-    if (!s_initialized) return;
-    ledc_set_duty(kSpeedMode, kChannel, 0);
-    ledc_update_duty(kSpeedMode, kChannel);
+    std::lock_guard guard(motor_lock);
+    // An expired callback may have been queued before a newer pulse started.
+    if (s_initialized && !esp_timer_is_active(s_stop_timer)) MotorDuty(0);
 }
 
 bool EnsureInitialized() {
@@ -73,7 +79,34 @@ void OnButtonClicked(lv_event_t*) {
 
 }  // namespace
 
+namespace {
+// Caller holds motor_lock. Stop PWM immediately if arming the cutoff fails.
+bool Pulse(uint32_t duty, uint64_t us) {
+    esp_timer_stop(s_stop_timer);
+    if (MotorDuty(duty) && esp_timer_start_once(s_stop_timer, us) == ESP_OK) return true;
+    MotorDuty(0);
+    return false;
+}
+}
+
+bool StartReminderHaptic(unsigned ms) {
+    std::lock_guard guard(motor_lock);
+    if (ms < 50 || ms > 2000 || reminder || !EnsureInitialized()) return false;
+    reminder = Pulse(kMaxDuty * 65 / 100, ms * 1000ULL);
+    return reminder;
+}
+
+bool FinishReminderHaptic() {
+    std::lock_guard guard(motor_lock);
+    if (!reminder) return false;
+    reminder = false;
+    esp_timer_stop(s_stop_timer);
+    return MotorDuty(0);
+}
+
 void PlayHaptic(HapticStrength strength) {
+    std::lock_guard guard(motor_lock);
+    if (reminder) return;
     if (strength == HapticStrength::Light) {
         const int64_t now_us = esp_timer_get_time();
         if (s_last_light_pulse_us != 0 &&
@@ -100,10 +133,7 @@ void PlayHaptic(HapticStrength strength) {
         duration_us = 45 * 1000;
     }
 
-    esp_timer_stop(s_stop_timer);
-    ledc_set_duty(kSpeedMode, kChannel, duty);
-    ledc_update_duty(kSpeedMode, kChannel);
-    esp_timer_start_once(s_stop_timer, duration_us);
+    Pulse(duty, duration_us);
 }
 
 void AttachButtonHaptic(lv_obj_t* button) {

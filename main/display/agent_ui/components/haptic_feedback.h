@@ -14,6 +14,10 @@ enum class HapticStrength : uint8_t {
 // Plays a short PWM-driven vibration without blocking the caller.
 void PlayHaptic(HapticStrength strength);
 
+// One exclusive timed pulse. The media worker must finish even on cancellation.
+bool StartReminderHaptic(unsigned ms);
+bool FinishReminderHaptic();
+
 // Adds medium feedback without replacing the button's existing callbacks.
 void AttachButtonHaptic(lv_obj_t* button);
 
