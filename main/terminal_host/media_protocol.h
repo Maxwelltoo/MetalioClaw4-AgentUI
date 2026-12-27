@@ -6,7 +6,7 @@
 namespace agent_ui::terminal::media {
 constexpr uint8_t kPollOp = 11, kResultOp = 12, kDownloadOp = 13;
 constexpr size_t kMaxPhoto = 512 * 1024, kPcmPerSecond = 32000;
-constexpr size_t kPollBytes = 8, kResultBytes = 21, kMagBytes = 6;
+constexpr size_t kLegacyPollBytes = 8, kPollBytes = 9, kResultBytes = 21, kMagBytes = 6;
 struct Request {
     uint8_t ticket[8]{};
     uint8_t kind = 0, seconds = 0;
@@ -51,10 +51,14 @@ struct Vector {
         }
     }
 };
-inline void Poll(uint8_t* dst, uint8_t flags, uint8_t epoch, const Vector& tilt, bool magnetic) {
-    dst[0] = (flags & 0x73) | (tilt.valid ? 4 : 0) | (magnetic ? 8 : 0);
+inline size_t Poll(uint8_t (&dst)[kPollBytes], uint16_t policy, uint8_t epoch,
+                   const Vector& tilt, bool magnetic, bool extended) {
+    dst[0] = (policy & 0x33) | 64 | (tilt.valid ? 4 : 0) | (magnetic ? 8 : 0);
+    if (extended) dst[0] |= 128;
     dst[1] = epoch;
     tilt.Encode(dst + 2);
+    dst[8] = extended ? (policy >> 8) & 15 : 0;
+    return extended ? kPollBytes : kLegacyPollBytes;
 }
 inline size_t Result(uint8_t* dst, const Request& req, uint8_t result, uint32_t bytes,
                      Vector tilt, const Vector& magnetic) {

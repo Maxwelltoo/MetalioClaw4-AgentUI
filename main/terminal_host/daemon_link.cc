@@ -449,12 +449,24 @@ bool ConfigureLink(const uint8_t* config) {
                     (config[0] == 172 && (config[1] & 240) == 16))) return false;
     nvs_handle_t store;
     if (nvs_open("metalio_link", NVS_READWRITE, &store) != ESP_OK) return false;
+    // An address change with the same paired NAS keeps its permissions.
+    // Clear both new and legacy settings before publishing any different peer.
+    uint8_t previous[kConfig]{};
+    size_t size = sizeof(previous);
+    const bool same_peer = config && nvs_get_blob(store, "config", previous, &size) == ESP_OK &&
+                           size == kConfig && !memcmp(previous + 4, config + 4, kConfig - 4);
+    Clear(previous, sizeof(previous));
+    if (!same_peer && !ResetMediaPolicy()) {
+        nvs_close(store);
+        return false;
+    }
     auto rc = config ? nvs_set_blob(store, "config", config, kConfig) : nvs_erase_key(store, "config");
     if (!config && rc == ESP_ERR_NVS_NOT_FOUND) rc = ESP_OK;
     if (rc == ESP_OK) rc = nvs_commit(store);
     nvs_close(store);
+    if (rc == ESP_OK) revision.fetch_add(1);
+    if (!same_peer) FinishMediaPolicyReset();
     if (rc != ESP_OK) return false;
-    revision.fetch_add(1);
     if (worker) xTaskNotifyGive(worker);
     UiDispatcher::Post([] { nas = {}; });
     return true;

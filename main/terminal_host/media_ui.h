@@ -9,6 +9,12 @@ namespace agent_ui::terminal {
 void InitMediaUi();
 void DrawMediaSettings(lv_obj_t* page);
 
+// Low byte: automatic bits 0/1/4/5. High byte: deny bits 0..3 in the same order.
+uint16_t MediaPolicySnapshot();
+// On success, call FinishMediaPolicyReset after writing or abandoning the new pairing.
+bool ResetMediaPolicy();
+void FinishMediaPolicyReset();
+
 // Persisted device preferences. Bit 0: photos, bit 1: microphone.
 uint8_t MediaAutoFlags();
 // Bit 4: speaker, bit 5: vibration. Both default to manual confirmation.

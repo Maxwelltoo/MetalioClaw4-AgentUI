@@ -39,7 +39,7 @@ int16_t MediaClamp(int32_t value) {
 }
 
 void MediaSensors(media::Vector& tilt, uint8_t& flags) {
-    flags = (MediaAutoFlags() & 3) | ReminderFlags() | 64;
+    flags = 0;
     Sc7a20Sample acceleration{};
     if (Sc7a20MotionService::GetInstance().ReadAcceleration(&acceleration)) {
         tilt.valid = true;
@@ -167,7 +167,8 @@ bool MediaTransfer(const Link& link, const media::Request& request, uint8_t resu
 
 void MediaTask(void*) {
     unsigned delay_ms = 3000;
-    int64_t active_until = 0;
+    int64_t active_until = 0, retry_extension = 0;
+    uint32_t last_generation = 0;
     for (;;) {
         if (delay_ms) vTaskDelay(pdMS_TO_TICKS(delay_ms));
         delay_ms = 3000;  // Back off on lock, disconnect or exchange failure.
@@ -184,15 +185,27 @@ void MediaTask(void*) {
         uint8_t flags = 0;
         MediaSensors(tilt, flags);
         uint8_t poll_body[media::kPollBytes]{};
-        media::Poll(poll_body, flags, static_cast<uint8_t>(generation), tilt, (flags & 8) != 0);
+        if (generation != last_generation) {
+            retry_extension = 0;
+            last_generation = generation;
+        }
+        const bool extended = esp_timer_get_time() >= retry_extension;
         Job poll{};
         poll.op = media::kPollOp;
-        poll.len = sizeof(poll_body);
+        poll.len = media::Poll(poll_body, MediaPolicySnapshot(), static_cast<uint8_t>(generation),
+                               tilt, (flags & 8) != 0, extended);
         poll.deadline = esp_timer_get_time() + 4000000;
-        memcpy(poll.message, poll_body, sizeof(poll_body));
+        memcpy(poll.message, poll_body, poll.len);
         uint8_t reply[144]{};
         media_stage = "exchange";
         if (!Connection().Exchange(link, media::kPollOp, &poll, reply)) continue;
+        if (!MediaStill(generation)) continue;
+        // 0.2.6 rejects the extended poll. Retry only idle polling, never a job.
+        if (extended && reply[2] == 2 && reply[3] == 0) {
+            retry_extension = esp_timer_get_time() + 60000000;
+            delay_ms = 0;
+            continue;
+        }
         media_stage = "parse";
         media::Request request{};
         if (!media::Parse(reply, request)) continue;

@@ -1,4 +1,6 @@
 #include "media_ui.h"
+#include "media_policy.h"
+#include "psa/crypto.h"
 
 #include <atomic>
 #include <mutex>
@@ -16,23 +18,84 @@ namespace agent_ui::terminal {
 namespace {
 constexpr char kNamespace[] = "metalio_media";
 constexpr char kFlags[] = "auto_flags";
-// Keep old firmware's 0..3 value intact on downgrade.
 constexpr char kReminderFlags[] = "reminder_flags";
-constexpr uint8_t kPhoto = 1, kRecord = 2, kPlayback = 1 << 4, kVibration = 1 << 5;
-constexpr uint8_t kCaptureMask = kPhoto | kRecord;
-constexpr uint8_t kReminderMask = kPlayback | kVibration;
+constexpr char kPolicy[] = "policy";
 constexpr int64_t kSecond = 1000000;
+using namespace media_policy;
+std::atomic<uint16_t> preferences{0};
+std::mutex storage;
+bool resetting = false;
 
-constexpr uint8_t AutoBit(uint8_t kind) {
-    switch (kind) {
-        case 1: return kPhoto;
-        case 2: return kRecord;
-        case 4: return kPlayback;
-        case 5: return kVibration;
-        default: return 0;
+bool ReadPeer(Peer& peer) {
+    nvs_handle_t handle;
+    if (nvs_open("metalio_link", NVS_READONLY, &handle) != ESP_OK) return false;
+    uint8_t config[36]{}, digest[32]{};
+    size_t size = sizeof(config), written = 0;
+    auto rc = nvs_get_blob(handle, "config", config, &size);
+    nvs_close(handle);
+    uint8_t any = 0;
+    for (size_t i = 4; i < sizeof(config); ++i) any |= config[i];
+    bool ok = rc == ESP_OK && size == sizeof(config) && any && psa_crypto_init() == PSA_SUCCESS &&
+              psa_hash_compute(PSA_ALG_SHA_256, config + 4, 32, digest, sizeof(digest), &written) == PSA_SUCCESS &&
+              written == sizeof(digest);
+    volatile uint8_t* bytes = config;
+    for (size_t i = 0; i < sizeof(config); ++i) bytes[i] = 0;
+    if (ok) for (size_t i = 0; i < peer.size(); ++i) peer[i] = digest[i];
+    return ok && peer != Peer{};
+}
+
+// Serialize all NVS transactions with pairing. Publish only after both legacy
+// keys are gone, so a rollback cannot restore an old automatic permission.
+bool Save(uint16_t flags, const Peer& peer, bool rollback = false) {
+    nvs_handle_t handle;
+    if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
+    const Record record{1, uint8_t(flags), uint8_t(flags >> 8), 0, peer};
+    // An old firmware edit is evidence against restoring the prior allows.
+    // Persist that decision before deleting the evidence, even on power loss.
+    esp_err_t rc = ESP_OK;
+    if (rollback) {
+        rc = nvs_set_blob(handle, kPolicy, &record, sizeof(record));
+        if (rc == ESP_OK) rc = nvs_commit(handle);
+    }
+    for (auto key : {kFlags, kReminderFlags}) {
+        if (rc != ESP_OK) break;
+        rc = nvs_erase_key(handle, key);
+        if (rc == ESP_ERR_NVS_NOT_FOUND) rc = ESP_OK;
+    }
+    if (rc == ESP_OK) rc = nvs_commit(handle);
+    if (rc == ESP_OK && !rollback) {
+        rc = nvs_set_blob(handle, kPolicy, &record, sizeof(record));
+        if (rc == ESP_OK) rc = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    if (rc != ESP_OK) return false;
+    preferences.store(flags);
+    return true;
+}
+
+void LoadPolicy() {
+    std::lock_guard lock(storage);
+    Peer peer{};
+    if (resetting || !ReadPeer(peer)) return;
+    nvs_handle_t handle;
+    if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) return;
+    uint8_t capture = 0, reminder = 0;
+    auto a = nvs_get_u8(handle, kFlags, &capture);
+    auto b = nvs_get_u8(handle, kReminderFlags, &reminder);
+    Record record{};
+    size_t size = sizeof(record);
+    auto rc = nvs_get_blob(handle, kPolicy, &record, &size);
+    nvs_close(handle);
+    const bool legacy = a != ESP_ERR_NVS_NOT_FOUND || b != ESP_ERR_NVS_NOT_FOUND;
+    if (rc == ESP_ERR_NVS_NOT_FOUND) {
+        if (legacy) Save(Migrate(a == ESP_OK ? capture : 0, b == ESP_OK ? reminder : 0), peer);
+    } else if (rc == ESP_OK || rc == ESP_ERR_NVS_INVALID_LENGTH || rc == ESP_ERR_NVS_TYPE_MISMATCH) {
+        auto flags = rc == ESP_OK && size == sizeof(record) ? Restore(record, peer, legacy) : 0;
+        if (legacy || (record.peer != peer && record.peer != Peer{})) Save(flags, peer, legacy);
+        else preferences.store(flags);
     }
 }
-std::atomic<uint8_t> preferences{0};
+
 std::atomic<bool> ready{false};
 std::atomic<bool> initialized{false};
 
@@ -89,63 +152,80 @@ lv_obj_t* Text(lv_obj_t* parent, const char* text, int x, int y, const lv_font_t
     return label;
 }
 
-const char* Hint(bool enabled) {
-    return enabled ? "开启后倒计时 2 秒，可取消" : "每次请求都需手动允许";
+struct SettingRow {
+    uint8_t bit;
+    lv_obj_t* hint;
+    lv_obj_t* buttons[3];
+};
+SettingRow rows[4]{};
+int displayed = -1;
+
+void RefreshSettings() {
+    displayed = preferences.load();
+    for (auto& row : rows) {
+        if (!row.hint) continue;
+        auto choice = Get(displayed, row.bit);
+        for (int i = 0; i < 3; ++i)
+            lv_obj_set_state(row.buttons[i], LV_STATE_CHECKED, Choice(i) == choice);
+        lv_label_set_text(row.hint, choice == Choice::Allow ? "倒计时 2 秒" :
+                                    choice == Choice::Ask ? "每次确认" : "直接拒绝");
+        lv_obj_set_style_text_color(row.hint, lv_color_hex(Theme::Get().colors().muted), 0);
+    }
 }
 
-void Toggle(lv_event_t* e) {
+void SelectChoice(lv_event_t* e) {
     if (!Touch(e) || !ready.load() || ui.root) return;
-    auto* row = lv_event_get_target_obj(e);
-    auto* hint = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
-    auto bit = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(row)));
-    uint8_t flags = preferences.load() ^ bit;
-    nvs_handle_t handle;
-    auto err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
-        const bool reminder = (bit & kReminderMask) != 0;
-        err = nvs_set_u8(handle, reminder ? kReminderFlags : kFlags,
-                         flags & (reminder ? kReminderMask : kCaptureMask));
-        if (err == ESP_OK) err = nvs_commit(handle);
-        nvs_close(handle);
-    }
-    const auto& c = Theme::Get().colors();
-    if (err != ESP_OK) {
-        lv_label_set_text(hint, "保存失败，请重试");
-        lv_obj_set_style_text_color(hint, lv_color_hex(c.warning), 0);
+    auto& row = *static_cast<SettingRow*>(lv_event_get_user_data(e));
+    const auto* button = lv_event_get_target_obj(e);
+    auto choice = button == row.buttons[0] ? Choice::Deny : button == row.buttons[1] ? Choice::Ask : Choice::Allow;
+    std::lock_guard lock(storage);
+    if (resetting || displayed != preferences.load()) return;
+    Peer peer{};
+    bool paired = ReadPeer(peer);
+    if (!paired || !Save(Set(displayed, row.bit, choice), peer)) {
+        lv_label_set_text(row.hint, paired ? "保存失败，请重试" : "请先配对 NAS");
+        lv_obj_set_style_text_color(row.hint, lv_color_hex(Theme::Get().colors().warning), 0);
         return;
     }
-    preferences.store(flags);
-    lv_obj_set_state(lv_obj_get_child(row, -1), LV_STATE_CHECKED, (flags & bit) != 0);
-    lv_label_set_text(hint, Hint((flags & bit) != 0));
-    lv_obj_set_style_text_color(hint, lv_color_hex(c.accent), 0);
+    RefreshSettings();
     PlayHaptic(HapticStrength::Light);
 }
 
-void Setting(lv_obj_t* page, int y, uint8_t bit, const char* icon, const char* name) {
+void Setting(lv_obj_t* page, int index, uint8_t bit, const char* icon, const char* name) {
     const auto& c = Theme::Get().colors();
-    auto* row = lv_button_create(page);
+    auto* row = lv_obj_create(page);
     StyleSurface(row);
-    lv_obj_set_pos(row, 34, y);
+    lv_obj_set_pos(row, 34, 164 + index * 110);
     lv_obj_set_size(row, 652, 98);
-    Text(row, icon, 26, 32, fonts::IconLarge(), c.accent);
-    Text(row, name, 90, 13, fonts::MediumBold(), c.text);
-    auto* hint = Text(row, Hint((preferences.load() & bit) != 0), 90, 56, fonts::Small(), c.muted);
-    // Parent receives all clicks. The switch is a read-only reflection of NVS.
-    auto* toggle = lv_switch_create(row);
-    lv_obj_remove_flag(toggle, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CHECKABLE));
-    lv_obj_set_size(toggle, 106, 58);
-    lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -25, 0);
-    lv_obj_set_style_bg_color(toggle, lv_color_hex(c.accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_state(toggle, LV_STATE_CHECKED, (preferences.load() & bit) != 0);
-    lv_obj_set_user_data(row, reinterpret_cast<void*>(static_cast<uintptr_t>(bit)));
-    lv_obj_add_event_cb(row, Toggle, LV_EVENT_CLICKED, hint);
+    Text(row, icon, 19, 32, fonts::IconLarge(), c.accent);
+    Text(row, name, 76, 13, fonts::MediumBold(), c.text);
+    auto& setting = rows[index];
+    setting.bit = bit;
+    setting.hint = Text(row, "", 76, 56, fonts::Small(), c.muted);
+    lv_obj_null_on_delete(&setting.hint);
+    constexpr const char* labels[] = {"拒绝", "询问", "允许"};
+    for (int i = 0; i < 3; ++i) {
+        auto* button = setting.buttons[i] = lv_button_create(row);
+        StyleButton(button);
+        lv_obj_set_style_bg_color(button, lv_color_hex(c.accent), LV_STATE_CHECKED);
+        lv_obj_set_style_text_color(button, lv_color_hex(c.accent_ink), LV_STATE_CHECKED);
+        lv_obj_set_pos(button, 284 + 119 * i, 13);
+        lv_obj_set_size(button, 112, 70);
+        auto* label = lv_label_create(button);
+        lv_label_set_text(label, labels[i]);
+        lv_obj_center(label);
+        lv_obj_add_event_cb(button, SelectChoice, LV_EVENT_CLICKED, &setting);
+    }
 }
 
 // Called with the request mutex held. A lock transition is terminal even
 // if the display subsequently wakes before the worker checks again.
 void CheckDeadline() {
     if (!request.owner || request.result > 0) return;
-    if (Locked() || request.screen_off != StandbyView::ScreenOffGeneration()) request.result = 2;
+    auto current = Get(preferences.load(), AutoBit(request.kind));
+    if (current == Choice::Deny) request.result = 1;
+    else if (request.automatic && current != Choice::Allow) request.result = 2;
+    else if (Locked() || request.screen_off != StandbyView::ScreenOffGeneration()) request.result = 2;
     else if (esp_timer_get_time() >= request.deadline) request.result = 5;
 }
 
@@ -237,6 +317,7 @@ void Show(const Request& r) {
 }
 
 void Tick(lv_timer_t*) {
+    if (rows[0].hint && displayed != preferences.load()) RefreshSettings();
     Request r;
     {
         std::lock_guard guard(mutex);
@@ -276,24 +357,33 @@ void Tick(lv_timer_t*) {
 void DrawMediaSettings(lv_obj_t* page) {
     const auto& c = Theme::Get().colors();
     Text(page, "应用配置", 34, 76, fonts::MediumBold(), c.text);
-    Text(page, "配对的 Agent 仅可在屏幕解锁时请求以下操作", 34, 124, fonts::Small(), c.muted);
-    Setting(page, 164, kPhoto, FONT_AWESOME_CAMERA, "自动拍照");
-    Setting(page, 274, kRecord, FONT_AWESOME_MICROPHONE, "自动录音");
-    Setting(page, 384, kPlayback, FONT_AWESOME_VOLUME_HIGH, "自动播放音频");
-    Setting(page, 494, kVibration, FONT_AWESOME_BELL, "自动振动");
+    Text(page, "配对的 NAS 仅可在屏幕解锁时请求以下操作", 34, 124, fonts::Small(), c.muted);
+    Setting(page, 0, kPhoto, FONT_AWESOME_CAMERA, "拍照");
+    Setting(page, 1, kRecord, FONT_AWESOME_MICROPHONE, "录音");
+    Setting(page, 2, kPlayback, FONT_AWESOME_VOLUME_HIGH, "播放音频");
+    Setting(page, 3, kVibration, FONT_AWESOME_BELL, "振动");
+    RefreshSettings();
+}
+
+uint16_t MediaPolicySnapshot() { return preferences.load(); }
+
+bool ResetMediaPolicy() {
+    std::lock_guard lock(storage);
+    if (resetting || !Save(0, Peer{})) return false;
+    resetting = true;
+    std::lock_guard guard(mutex);
+    if (request.owner) request.result = 2;
+    return true;
+}
+
+void FinishMediaPolicyReset() {
+    std::lock_guard lock(storage);
+    resetting = false;
 }
 
 void InitMediaUi() {
     if (initialized.exchange(true) || !lv_display_get_default()) return;
-    nvs_handle_t handle;
-    if (nvs_open(kNamespace, NVS_READONLY, &handle) == ESP_OK) {
-        uint8_t flags = 0;
-        uint8_t saved = 0;
-        if (nvs_get_u8(handle, kFlags, &flags) == ESP_OK && !(flags & ~kCaptureMask)) saved = flags;
-        if (nvs_get_u8(handle, kReminderFlags, &flags) == ESP_OK && !(flags & ~kReminderMask)) saved |= flags;
-        preferences.store(saved);
-        nvs_close(handle);
-    }
+    LoadPolicy();
     if (!lv_timer_create(Tick, 40, nullptr)) {
         initialized.store(false);
         return;
@@ -312,13 +402,15 @@ int AwaitMediaPermission(uint8_t kind, uint8_t seconds) {
         (kind == 4 && (!seconds || seconds > 30))) return 4;
     {
         std::lock_guard guard(mutex);
+        auto choice = Get(preferences.load(), bit);
+        if (choice == Choice::Deny) return 1;
         if (request.owner) return 3;
         if (Locked()) return 2;
         if (++request.serial == 0) ++request.serial;
         request.owner = xTaskGetCurrentTaskHandle();
         request.kind = kind;
         request.seconds = seconds;
-        request.automatic = (preferences.load() & bit) != 0;
+        request.automatic = choice == Choice::Allow;
         request.result = -1;
         request.deadline = esp_timer_get_time() + 15 * kSecond;
         request.screen_off = StandbyView::ScreenOffGeneration();
