@@ -1,4 +1,5 @@
 #include "dev_server.h"
+#include "boards/common/IOExpander.hpp"
 #include "photo_trace.h"
 #include "board.h"
 #include "cx25601n.h"
@@ -136,8 +137,27 @@ void Serve(int fd) {
     if (size<21 || size>requestMax || !Transfer(fd,wire,size,false)) return;
     size_t n=0;
     if (psa_aead_decrypt(s.key,PSA_ALG_GCM,s.nonce,12,nullptr,0,wire,size,plain,catalog::kLimit+5,&n)!=PSA_SUCCESS || n<5) return;
-    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver","clock"};
+    constexpr const char* names[]={"status","open","close","deploy","click","snapshot","reset","nas","install","drawer","power","logs","receiver","clock","peripherals"};
     if (plain[0]>=sizeof(names)/sizeof(names[0])) return;
+    if (plain[0]==14) {
+        if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
+        IOExpander::OutputSnapshot sample{};
+        IOExpander::getInstance().sampleOutputs(sample);
+        char* out = reinterpret_cast<char*>(plain);
+        int used = snprintf(out, chunk, "1 0 %u 0 0 0 0 1 %lld", unsigned(boot_id),
+                            static_cast<long long>(sample.uptime_ms));
+        if (used <= 0 || used >= int(chunk)) return;
+        for (const auto& line : sample.lines) {
+            const int len = snprintf(out+used, chunk-used, " %d %d %d %lld %u %u",
+                                     int(line.target), int(line.written), int(line.readback),
+                                     static_cast<long long>(line.active_ms),
+                                     unsigned(line.transitions), unsigned(line.failures));
+            if (len <= 0 || len >= int(chunk)-used) return;
+            used += len;
+        }
+        s.Send(fd, out, used);
+        return;
+    }
     if (plain[0]==13) {
         if (n!=5 || plain[1] || plain[2] || plain[3] || plain[4]) return;
         const time_t now=time(nullptr);

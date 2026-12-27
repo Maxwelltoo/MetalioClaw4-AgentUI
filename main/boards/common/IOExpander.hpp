@@ -2,6 +2,7 @@
 #define IO_EXPANDER_HPP
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -208,27 +209,72 @@ public:
     // of becoming a silent no-op that obscures pin-map mistakes.
     // ----------------------------------------------------------------------
     esp_err_t setLevel(Pin pin, uint8_t level) {
+        // TCA9555 writes update a shared 16-bit latch. Keep the driver's
+        // read/modify/write and its accounting in the same order.
+        std::lock_guard<std::mutex> guard(output_mutex_);
+        const auto finish = [this, pin, level](esp_err_t err) {
+            for (size_t i = 0; i < tracked_.size(); ++i) {
+                if (tracked_[i] == pin) recordOutput(i, level != 0, err);
+            }
+            return err;
+        };
         if (!initialized_ || handle_ == nullptr) {
             ESP_LOGE(TAG, "Not initialized");
-            return ESP_ERR_INVALID_STATE;
+            return finish(ESP_ERR_INVALID_STATE);
         }
         const PinSlot* slot = lookupSlot(pin);
         if (slot == nullptr) {
             logUnknownPin(pin);
-            return ESP_ERR_NOT_FOUND;
+            return finish(ESP_ERR_NOT_FOUND);
         }
         if (slot->direction != Direction::kOutput) {
             ESP_LOGW(TAG,
                      "setLevel(%s) ignored: pin is configured as input",
                      PinName(pin));
-            return ESP_ERR_INVALID_STATE;
+            return finish(ESP_ERR_INVALID_STATE);
         }
         const uint32_t mask = 1U << static_cast<uint32_t>(slot->io_index);
-        return esp_io_expander_set_level(handle_, mask, level ? 1 : 0);
+        return finish(esp_io_expander_set_level(handle_, mask, level ? 1 : 0));
     }
 
     esp_err_t setLevel(Pin pin, bool high) {
         return setLevel(pin, static_cast<uint8_t>(high ? 1 : 0));
+    }
+
+    // Wire order for peripheral diagnostics v1. RST_4G and PA_SWITCH are
+    // signal levels only, never evidence that a particular rail is powered.
+    static constexpr std::array<Pin, 6> tracked_ = {
+        Pin::GPS_POWER, Pin::CAM_PWDN, Pin::PA, Pin::BT_POWER, Pin::RST_4G, Pin::PA_SWITCH};
+    struct OutputSample {
+        int8_t target = -1, written = -1, readback = -1;
+        uint32_t transitions = 0, failures = 0;
+        int64_t active_ms = -1;
+    };
+    struct OutputSnapshot {
+        int64_t uptime_ms = 0;
+        std::array<OutputSample, tracked_.size()> lines{};
+    };
+    void sampleOutputs(OutputSnapshot& result) {
+        std::lock_guard<std::mutex> guard(output_mutex_);
+        // The output register accessor returns a software shadow. Read the
+        // physical input ports once, on explicit diagnostic requests only.
+        uint32_t inputs = 0;
+        const bool valid = initialized_ && handle_ && handle_->read_input_reg &&
+                           handle_->read_input_reg(handle_, &inputs) == ESP_OK;
+        const int64_t now = esp_timer_get_time();
+        result.uptime_ms = now / 1000;
+        for (size_t i = 0; i < tracked_.size(); ++i) {
+            const auto& src = outputs_[i];
+            auto& dst = result.lines[i];
+            dst = src.last;
+            const auto* slot = lookupSlot(tracked_[i]);
+            if (valid && slot && slot->direction == Direction::kOutput)
+                dst.readback = (inputs >> slot->io_index) & 1;
+            if (dst.written >= 0) {
+                const int64_t running = active(i, dst.written) ? now - src.since_us : 0;
+                dst.active_ms = (src.active_us + running) / 1000;
+            }
+        }
     }
 
     // ----------------------------------------------------------------------
@@ -563,6 +609,33 @@ private:
         Direction direction = Direction::kOutput;
     };
 
+    struct OutputHistory {
+        OutputSample last{};
+        int64_t active_us = 0, since_us = 0;
+    };
+    std::mutex output_mutex_;
+    std::array<OutputHistory, tracked_.size()> outputs_{};
+    static bool active(size_t i, bool high) {
+        return tracked_[i] == Pin::CAM_PWDN ? !high : high;
+    }
+    void recordOutput(size_t i, bool high, esp_err_t err) {
+        auto& state = outputs_[i];
+        auto& last = state.last;
+        last.target = high;
+        if (err != ESP_OK) {
+            ++last.failures;
+            return;
+        }
+        if (last.written == high) return;
+        const int64_t now = esp_timer_get_time();
+        if (last.written >= 0) {
+            ++last.transitions;
+            if (active(i, last.written)) state.active_us += now - state.since_us;
+        }
+        last.written = high;
+        state.since_us = now;
+    }
+
     IOExpander() { clearPinMap(); }
 
     void applyDefaultPinMap() {
@@ -647,6 +720,7 @@ private:
     }
 
     esp_err_t beginImpl(i2c_master_bus_handle_t i2c_bus, uint32_t dev_addr) {
+        std::lock_guard<std::mutex> guard(output_mutex_);
         if (i2c_bus == nullptr) {
             ESP_LOGE(TAG, "I2C bus handle is null");
             return ESP_ERR_INVALID_ARG;
@@ -668,8 +742,8 @@ private:
         uint32_t input_mask  = 0;
         buildDirectionMasks(&output_mask, &input_mask);
 
-        // Outputs first: program direction, then drive low so peripherals
-        // stay off until the board explicitly powers them.
+        // Existing board sequence drives all outputs low first. CAM_PWDN
+        // is active-low, so include this brief interval in its on-time.
         if (output_mask != 0) {
             ret = esp_io_expander_set_dir(handle_, output_mask,
                                           IO_EXPANDER_OUTPUT);
@@ -679,6 +753,10 @@ private:
                 return ret;
             }
             ret = esp_io_expander_set_level(handle_, output_mask, 0);
+            for (size_t i = 0; i < tracked_.size(); ++i) {
+                const auto* slot = lookupSlot(tracked_[i]);
+                if (slot && slot->direction == Direction::kOutput) recordOutput(i, false, ret);
+            }
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Set default level failed: %s",
                          esp_err_to_name(ret));
