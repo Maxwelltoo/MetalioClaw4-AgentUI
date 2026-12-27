@@ -1078,6 +1078,7 @@ void AudioService::CheckAndUpdateAudioPowerState() {
         codec_->EnableInput(false);
     }
     if (!external_playback_active_.load(std::memory_order_acquire) &&
+        !audio_playback_active_.load(std::memory_order_acquire) &&
         output_elapsed > AUDIO_POWER_TIMEOUT_MS && codec_->output_enabled()) {
         codec_->EnableOutput(false);
     }

@@ -19,6 +19,10 @@ AudioOutputTarget AudioOutput_GetTarget();
 void AudioOutput_SetTarget(AudioOutputTarget target, bool persist = true);
 void AudioOutput_SetCodecEnabled(bool enabled);
 void AudioOutput_SetStandby(bool standby);
+void AudioOutput_SetTransport(bool enabled);
+// Paired by the single writer holding the codec's TX mutex.
+bool AudioOutput_BeginWrite(int volume, bool& warmup);
+void AudioOutput_EndWrite();
 void AudioOutput_SetVolumeChangeHandler(AudioOutputVolumeChangeHandler handler,
                                         void* context);
 void AudioOutput_SetCodecChangeHandler(AudioOutputCodecChangeHandler handler,

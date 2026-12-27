@@ -110,6 +110,7 @@ bool BTAudioCodec::SetOutputTransportEnabled(bool enabled)
 {
     const bool previous = output_transport_requested_.exchange(
         false, std::memory_order_acq_rel);
+    AudioOutput_SetTransport(false);
     bool ready = true;
     if (enabled) {
         const i2s_role_t desired_role =
@@ -117,6 +118,7 @@ bool BTAudioCodec::SetOutputTransportEnabled(bool enabled)
                 ? I2S_ROLE_MASTER
                 : I2S_ROLE_SLAVE;
         ready = SetI2sClockRole(desired_role);
+        AudioOutput_SetTransport(ready);
         output_transport_requested_.store(ready, std::memory_order_release);
     }
     output_started_logged_.store(false, std::memory_order_release);
@@ -376,7 +378,8 @@ int BTAudioCodec::Write(const int16_t *data, int samples)
     }
     std::vector<int32_t> buffer(samples * 2);
 
-    int32_t volume_factor = pow(double(output_volume_) / 100.0, 2) * 65536;
+    const int volume = output_volume();
+    int32_t volume_factor = pow(double(volume) / 100.0, 2) * 65536;
     int pcm_peak = 0;
 
     for (int i = 0; i < samples; i++)
@@ -405,12 +408,20 @@ int BTAudioCodec::Write(const int16_t *data, int samples)
 
     while (!standby_requested_.load(std::memory_order_acquire) &&
            output_transport_requested_.load(std::memory_order_acquire)) {
+        bool warmup = false;
+        if (!AudioOutput_BeginWrite(volume, warmup)) return 0;
+        if (warmup) vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(10)));
+        if (standby_requested_.load() || !output_transport_requested_.load()) {
+            AudioOutput_EndWrite();
+            return 0;
+        }
         int64_t probe_started_us = 0;
         const bool probe_active = BeginWsClockProbe(probe_started_us);
         size_t bytes_written = 0;
         const esp_err_t error = i2s_channel_write(
             tx_handle_, buffer.data(), samples * 2 * sizeof(int32_t),
             &bytes_written, kI2sIoTimeout);
+        AudioOutput_EndWrite();
         int64_t probe_window_us = -1;
         int64_t observed_ws_hz = -1;
         const int observed_ws_edges = probe_active
@@ -437,13 +448,15 @@ int BTAudioCodec::Write(const int16_t *data, int samples)
                          "observed_ws_edges=%d observed_window_us=%" PRIi64
                          " observed_ws_hz=%" PRIi64,
                          static_cast<unsigned>(bytes_written), pcm_peak,
-                         output_volume_, output_sample_rate_,
+                         volume, output_sample_rate_,
                          output_sample_rate_ * 2 * 32, observed_ws_edges,
                          probe_window_us, observed_ws_hz);
             }
             return bytes_written / (2 * sizeof(int32_t));
         }
         if (error == ESP_ERR_TIMEOUT) {
+            // Never replay a prefix already queued in the DMA ring.
+            if (bytes_written) return bytes_written / (2 * sizeof(int32_t));
             if (!output_timeout_logged_.exchange(
                     true, std::memory_order_acq_rel)) {
                 const int64_t now_us = esp_timer_get_time();
